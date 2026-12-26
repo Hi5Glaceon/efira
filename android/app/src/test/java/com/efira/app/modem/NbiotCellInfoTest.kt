@@ -11,7 +11,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
-/** The broadcast of the geostationary NB-IoT cell a Pixel 9 was on during the Satellite SOS demo (901-98, band 256). */
+/** The broadcast of a geostationary NB-IoT cell (901-98, band 256). */
 class NbiotCellInfoTest {
     private val decoder = MessageDecoder { File("src/main/assets", it).inputStream() }
 
@@ -154,7 +154,7 @@ class NbiotCellInfoTest {
         return tracker.snapshot().getValue(1).satellite!!
     }
 
-    /** The made-up satellites of the next three are from a review. This low one's delay changes by the square of the time. */
+    /** The satellites of the next three are made up. This low one's delay changes by the square of the time. */
     @Test
     fun aLowSatellitesDelayBends() {
         val told = satellite("002146c0800000251e7f680000003514800020000e078155ff97a71010c80000")

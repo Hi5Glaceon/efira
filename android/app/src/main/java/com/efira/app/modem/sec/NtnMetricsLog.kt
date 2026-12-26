@@ -10,7 +10,10 @@ import com.efira.app.modem.qc.RootShell
  * (Android's stays at −1 dB while this one falls to −15), and how well it holds the frequency.
  */
 class NtnMetricsLog(private val read: () -> String? = { RootShell.run(COMMAND, 5_000)?.out }, private val run: (() -> Unit) -> Unit = { Thread(it, "ntn-metrics").start() }) {
-    /** [at]: ms. dBm, dB; null where the line has none. [reads]: of the MIB and of SIB1, good and broken. */
+    /**
+     * [at]: ms. dBm, dB; null where the line has none. [reads]: of the MIB and of SIB1, good and broken. [frequencyOffset]
+     * is only kept in the log: its unit is documented nowhere.
+     */
     class Metrics(
         val at: Long, val earfcn: Int, val rsrp: Int?, val rsrq: Int?, val rssi: Int?, val sinr: Int?,
         val frequencyOffset: Int? = null, val reads: NbiotReads? = null,
@@ -57,7 +60,7 @@ class NtnMetricsLog(private val read: () -> String? = { RootShell.run(COMMAND, 5
     }
 
     companion object {
-        /** The last 30 s alone: searching a whole buffer of 16 MB took a Pixel 9 seven seconds. */
+        /** The last 30 s alone: searching a whole buffer of 16 MB takes seconds. */
         private const val COMMAND = "logcat -b main -t \"\$((\$(date +%s) - 30)).000\" -v epoch -s SconeSatelliteMetricsConverter:I | grep -F Modem-NTN-Metrics | tail -n 3"
         private const val EVERY_MS = 5_000L
         private const val SELDOM_MS = 60_000L
@@ -87,8 +90,8 @@ class NtnMetricsLog(private val read: () -> String? = { RootShell.run(COMMAND, 5
 
         /**
          * For the round ([SdmDecode.ntnMetricsKey]): the EARFCN in 32 bits, in 16 each RSRP, RSRQ, RSSI and SINR, then in
-         * 32 the frequency offset and the four counts of [NbiotReads]. A last 1 keeps zeros before it. The first items
-         * ended with the SINR.
+         * 32 the frequency offset and the four counts of [NbiotReads]. A last 1 keeps zeros before it. An item may
+         * end with the SINR.
          */
         internal fun item(metrics: Metrics, now: Long): SdmItem {
             val levels = listOf(metrics.rsrp, metrics.rsrq, metrics.rssi, metrics.sinr).map { it ?: NONE }

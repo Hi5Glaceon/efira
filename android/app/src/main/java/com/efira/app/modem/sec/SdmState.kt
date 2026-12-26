@@ -52,13 +52,13 @@ class SdmState {
     internal val lteRrcState = HashMap<Int, String>()
 
     /**
-     * Per SIM (1-based): the NB-IoT cells its RRC named, oldest dropped first. A modem reports such a cell in none of
-     * its readings ([SdmDecode.nbiotCell]).
+     * Per SIM (1-based): the stays on NB-IoT cells its RRC named, oldest dropped first. A modem reports such a cell in
+     * none of its readings ([SdmDecode.nbiotCell]).
      */
     internal val nbiotCells = HashMap<Int, ArrayDeque<NbiotCell>>()
 
-    /** Per SIM (1-based): the operation mode of the last MIB-NB; its SIB1-NB follows. */
-    internal val nbiotModes = HashMap<Int, Pair<Long, String>>()
+    /** Per SIM (1-based): the last MIB-NB and its time; its SIB1-NB follows. */
+    internal val nbiotMibs = HashMap<Int, Pair<Long, com.efira.app.modem.qc.L3.NbiotMib>>()
 
     /** A snapshot: decoding into it leaves this one unchanged. */
     fun copy(): SdmState = synchronized(this) {
@@ -78,7 +78,7 @@ class SdmState {
         copy.lteDlAt.putAll(lteDlAt)
         copy.lteRrcState.putAll(lteRrcState)
         for ((sim, cells) in nbiotCells) copy.nbiotCells[sim] = cells.mapTo(ArrayDeque()) { it.copy() }
-        copy.nbiotModes.putAll(nbiotModes)
+        copy.nbiotMibs.putAll(nbiotMibs)
         copy
     }
 
@@ -117,10 +117,15 @@ class SdmState {
     internal class RlcAm(val at: Long, val counts: Map<Int, IntArray>, val round: SdmDecode.RlcAmRound?)
 
     /**
-     * An NB-IoT cell as its SIB1-NB named it at [at] (ms) and the first reading that had the SIM elsewhere or gone
-     * ([until]; null while on it): a past moment read again finds the cell of its own time.
+     * An NB-IoT cell as its SIB1-NB named it, from [at] (ms) to [until] (null while on it): a past moment read again finds
+     * the cell of its own time. [heard], [tick]: its last message, by our clock and the modem's.
      */
-    internal class NbiotCell(val at: Long, val number: Long, val sib: com.efira.app.modem.qc.L3.NbiotSib1, val operationMode: String?, var until: Long? = null) {
+    internal class NbiotCell(
+        val at: Long, val number: Long, val sib: com.efira.app.modem.qc.L3.NbiotSib1, var mib: com.efira.app.modem.qc.L3.NbiotMib?,
+        var tick: Long?, var until: Long? = null,
+    ) {
+        var heard: Long = at
+
         /** The SIM on it, from the first reading of it. */
         var subscriptionId: Int? = null
 
@@ -128,9 +133,10 @@ class SdmState {
         var awayAt: Long? = null
 
         /** The same stay, heard of again at [at]. */
-        fun again(at: Long, number: Long) = NbiotCell(at, number, sib, operationMode).also { it.subscriptionId = subscriptionId }
+        fun again(at: Long, number: Long, tick: Long?) = NbiotCell(at, number, sib, mib, tick).also { it.subscriptionId = subscriptionId }
 
-        fun copy() = NbiotCell(at, number, sib, operationMode, until).also {
+        fun copy() = NbiotCell(at, number, sib, mib, tick, until).also {
+            it.heard = heard
             it.subscriptionId = subscriptionId
             it.awayAt = awayAt
         }
@@ -159,6 +165,11 @@ class SdmState {
         var arfcn: Int? = null,
         var frequencies: Int? = null,
         var cipher: Int? = null,
+        /** The network has said whether to cipher ([cipher] null: not to). */
+        var cipherSaid: Boolean = false,
         var mode: Int? = null,
+        /** When the last message about it came, and when it was released: records can be older than the messages heard. */
+        var at: Long = 0,
+        var releasedAt: Long? = null,
     )
 }

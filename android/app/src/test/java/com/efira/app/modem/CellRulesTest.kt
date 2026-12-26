@@ -65,7 +65,7 @@ class CellRulesTest {
         assertTrue(on(L3Layer.LTE_RRC, "System Information", node("m", sib3), at = 400))
         val rules = of(lteCell(53500691))!!
         // The cell's own minimum, not the one SIB3 has for its neighbours.
-        assertEquals(CellRules(true, -128, -18, 23, 15, true, 58, 10, listOf(MessageFact(FactKind.BARRING_DATA, "50"))), rules)
+        assertEquals(CellRules(true, -128, -18, 23, 15, true, 58, 10, listOf(MessageFact(FactKind.BARRING_DATA, "50")), listOf("262-02", "262-42")), rules)
         assertEquals(-70, rules.searchOwnBelow)
         assertEquals(-118, rules.searchOthersBelow)
         assertEquals(50.0, rules.margin(-78.0)!!, 0.0)
@@ -85,6 +85,27 @@ class CellRulesTest {
         )
         on(L3Layer.LTE_RRC, "System Information", node("m", sib3))
         assertEquals(listOf(62, 14), of(lteCell(1))!!.let { listOf(it.searchOwn, it.searchOthers) })
+    }
+
+    @Test
+    fun lteTddFrameComesFromSib1() {
+        fun frame(cell: Long, vararg more: AsnNode): LteTdd? {
+            on(L3Layer.LTE_RRC, "System Information Block Type 1", lteSib1(cell, *more))
+            return of(lteCell(cell))!!.tdd
+        }
+        fun first(assignment: String, special: String) = node("tdd-Config", leaf("subframeAssignment", assignment), leaf("specialSubframePatterns", special))
+        assertNull(frame(1))
+        val usual = frame(2, first("sa2", "ssp7"))!!
+        assertEquals(LteTdd(2, 7), usual)
+        assertEquals(listOf("sa2", "ssp7", "DSUDDDSUDD"), listOf(usual.configName, usual.specialName, usual.subframes))
+        // The later fields stand deep in the extensions and replace the first one.
+        val release11 = node("nonCriticalExtension", node("tdd-Config-v1130", leaf("specialSubframePatterns-v1130", "ssp9")))
+        assertEquals(LteTdd(2, 9), frame(3, first("sa2", "ssp5"), release11))
+        val release14 = node("nonCriticalExtension", node("tdd-Config-v1450", leaf("specialSubframePatterns-v1450", "ssp10-CRS-LessDwPTS")))
+        assertEquals(LteTdd(1, 10), frame(4, first("sa1", "ssp5"), release14))
+        assertNull(frame(5, first("sa7", "ssp7")))
+        // Switch-point periodicity, 36.211 table 4.2-2.
+        assertEquals(listOf(5, 5, 5, 10, 10, 10, 5), (0..6).map { LteTdd(it, null).periodMs })
     }
 
     @Test
@@ -108,10 +129,10 @@ class CellRulesTest {
         val cell = RadioCell(Rat.NR, CellRole.PRIMARY, "262", "02", 48043, 36197023965, pci = 586, arfcn = 372750)
         assertTrue(on(L3Layer.NR_RRC, "SIB1", nrSib1(36197023965), arfcn = 372750, pci = 586))
         // SIB2 not read: unknown, not "always".
-        assertEquals(CellRules(true, -124, -20, 23, 18, barring = emptyList()), of(cell))
+        assertEquals(CellRules(true, -124, -20, 23, 18, barring = emptyList(), networks = listOf("262-02")), of(cell))
         val sib2 = node("SIB2", node("cellReselectionServingFreqInfo", leaf("s-NonIntraSearchP", "8")), node("intraFreqCellReselectionInfo", leaf("q-RxLevMin", "-62")))
         assertTrue(on(L3Layer.NR_RRC, "SIB2", sib2, at = 100, arfcn = 372750, pci = 586))
-        assertEquals(CellRules(true, -124, -20, 23, 18, true, null, 16, emptyList()), of(cell))
+        assertEquals(CellRules(true, -124, -20, 23, 18, true, null, 16, emptyList(), listOf("262-02")), of(cell))
         assertEquals(-108, of(cell)!!.searchOthersBelow)
     }
 
@@ -126,6 +147,30 @@ class CellRulesTest {
         // What follows is of neither until a SIB1 is read again.
         val sib2 = node("SIB2", node("cellReselectionServingFreqInfo", leaf("s-NonIntraSearchP", "8")))
         assertFalse(on(L3Layer.NR_RRC, "SIB2", sib2, at = 100, arfcn = 372750, pci = 586))
+    }
+
+    @Test
+    fun onlyTheCellsWithNewsAreTold() {
+        on(L3Layer.LTE_RRC, "System Information Block Type 1", lteSib1(1))
+        on(L3Layer.LTE_RRC, "System Information Block Type 1", lteSib1(2))
+        // Two networks share each cell.
+        assertEquals(4, tracker.changes().size)
+        assertTrue(tracker.changes().isEmpty())
+        assertFalse(on(L3Layer.LTE_RRC, "System Information Block Type 1", lteSib1(1)))
+        assertTrue(on(L3Layer.LTE_RRC, "System Information Block Type 1", lteSib1(2, minimum = -60)))
+        assertEquals(setOf("LTE/262-2/2", "LTE/262-42/2"), tracker.changes().keys)
+        assertEquals(4, tracker.snapshot().size)
+    }
+
+    @Test
+    fun aLongTripForgetsTheOldestCellsOnly() {
+        for (cell in 1L..1000L) on(L3Layer.LTE_RRC, "System Information Block Type 1", lteSib1(cell))
+        // The first cell again: it is no longer among the oldest.
+        on(L3Layer.LTE_RRC, "System Information Block Type 1", lteSib1(1))
+        for (cell in 1001L..1100L) on(L3Layer.LTE_RRC, "System Information Block Type 1", lteSib1(cell))
+        assertEquals(2000, tracker.snapshot().size)
+        assertNull(of(lteCell(2)))
+        for (cell in listOf(1L, 102L, 1100L)) assertEquals(-128, of(lteCell(cell))!!.minLevel)
     }
 
     /** From the bytes, through the app's own decoder. */

@@ -599,6 +599,18 @@ object L3 {
         return L3Message(number, at, sim, L3Layer.SIP, p[1].toInt() == 1, null, sip.name, detail, null, null, bytes)
     }
 
+    /** A SIP [text] another source has, as such a log of version 1 without the Call-ID before the text. */
+    fun sipLog(number: Long, at: Long, sim: Int, sent: Boolean, text: ByteArray): QcLogRaw {
+        val head = ByteArray(16)
+        head[0] = 1
+        head[1] = if (sent) 1 else 0
+        for (length in intArrayOf(4, 6)) {
+            head[length] = text.size.toByte()
+            head[length + 1] = (text.size shr 8).toByte()
+        }
+        return QcLogRaw(number, at, sim, IMS_SIP, head + text)
+    }
+
     // ── LTE RRC (0xB0C0) and NR RRC (0xB821): the logs' headers ───────────
 
     /**
@@ -976,13 +988,17 @@ object L3 {
         return network?.let { (mcc, mnc) -> NbiotSib1(mcc, mnc, tac, cellId, band) }
     }
 
-    /** The operation mode a MIB-NB (a BCCH-BCH-Message-NB) gives, named as in a Qualcomm log. */
-    fun nbiotOperationMode(pdu: ByteArray): String? {
+    /** What a MIB-NB says of its cell ([nbiotMib]). */
+    data class NbiotMib(val accessBarring: Boolean?, val operationMode: String?)
+
+    /** A MIB-NB (a BCCH-BCH-Message-NB), the operation mode named as in a Qualcomm log; null for one cut short. */
+    fun nbiotMib(pdu: ByteArray): NbiotMib? {
         val bits = Bits(pdu)
-        // Frame numbers, SIB1's schedule, the value tag, access barring.
-        bits.take(4 + 2 + 4 + 5 + 1)
+        // Frame numbers, SIB1's schedule, the value tag.
+        bits.take(4 + 2 + 4 + 5)
+        val barring = bits.flag()
         val mode = bits.take(2)
-        return if (bits.short) null else NBIOT_OP_MODE_NAMES.getOrNull(mode)
+        return if (bits.short) null else NbiotMib(barring, NBIOT_OP_MODE_NAMES.getOrNull(mode))
     }
 
     /**

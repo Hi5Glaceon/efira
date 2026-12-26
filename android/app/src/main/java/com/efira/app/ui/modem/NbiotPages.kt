@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -180,7 +181,6 @@ internal fun NbiotDedicatedPage(
             Facts("UL EARFCN", nbiot.ulEarfcn?.toString(), "Access Barring", nbiot.accessBarring?.let { if (it) "Enabled" else "Off" })
             Facts("Srxlev / Rank", nbPair(nbiot.srxlev, nbiot.rank), "Timing Advance", taText)
             nbiot.reads?.let { Facts("MIB Read / Broken", nbPair(it.mib, it.mibFailed), "SIB1 Read / Broken", nbPair(it.sib1, it.sib1Failed)) }
-            nbiot.frequencyOffset?.let { Facts("Frequency Offset", nbSigned(it), null, null) }
             PartLine()
             MatrixLine("RSRP / RSRQ", 2) { col ->
                 if (col == 0) LevelBar(Level.RSRP, nbiot.rsrp, nbiot.rsrp?.let { "${level(it)} dBm" })
@@ -207,20 +207,25 @@ internal fun NbiotDedicatedPage(
     }
 
     // What the cell broadcasts: access, random access, and a satellite's cell its satellite.
+    // The last ones, kept while their cards slide out.
+    val lastCell = remember { arrayOfNulls<NbiotCellInfo>(1) }
+    val lastSatellite = remember { arrayOfNulls<ServingSatellite>(1) }
+    if (cell != null) lastCell[0] = cell
+    if (cell?.satellite != null) lastSatellite[0] = cell.satellite
     AnimatedVisibility(visible = cell != null, enter = nbEnter, exit = nbExit) {
-        val c = cell ?: return@AnimatedVisibility
+        val c = cell ?: lastCell[0] ?: return@AnimatedVisibility
         Column {
             Spacer(Modifier.height(10.dp))
             BroadcastCard(c)
         }
     }
     AnimatedVisibility(visible = cell?.satellite != null, enter = nbEnter, exit = nbExit) {
-        val told = cell?.satellite ?: return@AnimatedVisibility
-        val satellite = history.lastOrNull()?.let { told.asOf(it.at) } ?: told
+        val told = cell?.satellite ?: lastSatellite[0] ?: return@AnimatedVisibility
         // The last reading may still be of the cell before: its channel is not this satellite's. Without a cell ID, as
         // Qualcomm's may be, one after the broadcast is this cell's.
         val readAt = history.lastOrNull()?.at ?: 0
-        val own = sim.primary?.cell?.takeIf { if (it.cellId == null) readAt >= told.at else it.cellId == cell.cellId }
+        val satellite = remember(told, readAt) { told.asOf(readAt) }
+        val own = sim.primary?.cell?.takeIf { if (it.cellId == null) readAt >= told.at else it.cellId == cell?.cellId }
         Column {
             Spacer(Modifier.height(10.dp))
             SatelliteCard(satellite, own?.run { band ?: arfcn?.let(::satelliteBandForEarfcn) }, own?.arfcn?.let(::lteDownlinkMhz), place)
@@ -288,9 +293,10 @@ private fun BroadcastCard(cell: NbiotCellInfo) {
 @Composable
 private fun SatelliteCard(satellite: ServingSatellite, band: Int?, mhz: Double?, place: LatLon?) {
     val orbit = satellite.orbit
-    val look = if (orbit != null && place != null) orbit.from(place) else null
+    // A low one that names a later moment may be far from there.
+    val look = if (orbit != null && place != null && (!satellite.later || orbit.kind == "GEO")) orbit.from(place) else null
     val roundTrip = look?.let { satellite.roundTripMs(it.distance) }
-    val doppler = if (look != null && mhz != null && (!satellite.later || orbit?.kind == "GEO")) look.dopplerHz(mhz) else null
+    val doppler = if (mhz != null) look?.dopplerHz(mhz) else null
     Card {
         Column(Modifier.animateContentSize(tween(200))) {
             TitleChip("Serving Satellite", ModemInk.nr)
@@ -300,6 +306,7 @@ private fun SatelliteCard(satellite: ServingSatellite, band: Int?, mhz: Double?,
                 Facts("Orbit", orbit.kind, "Altitude", nbKilometres(orbit.altitude))
                 Facts("Longitude", nbDegrees(orbit.longitude, "E", "W"), "Latitude", nbDegrees(orbit.latitude, "N", "S"))
                 Facts("Inclination", String.format(Locale.US, "%.2f°", orbit.inclination), "Moving", nbMoving(orbit))
+                // HideId
                 Facts("Distance", hideId(look?.distance?.let(::nbWay)), "Round Trip", hideId(roundTrip?.let { "${it.roundToInt()} ms" }))
                 Facts("Elevation", hideId(look?.elevation?.let(::nbWholeDegrees)), "Azimuth", hideId(look?.azimuth?.let(::nbWholeDegrees)))
                 Facts("Doppler", hideId(doppler?.let { "${nbSigned(it.roundToInt())} Hz" }), null, null)

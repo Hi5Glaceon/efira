@@ -87,7 +87,7 @@ class SightCollector internal constructor(
         private const val FARTHEST_M = 35_000.0
 
         /** NR bands without a paired uplink carrier below 7 GHz: 30 kHz apart subcarriers, so half the step. */
-        private val UNPAIRED = setOf(34, 38, 39, 40, 41, 46, 47, 48, 50, 51, 53, 54, 77, 78, 79, 90, 96, 101, 102, 104)
+        internal val UNPAIRED = setOf(34, 38, 39, 40, 41, 46, 47, 48, 50, 51, 53, 54, 77, 78, 79, 90, 96, 101, 102, 104)
 
         private fun metres(ta: Int, stepM: Double): Double? = (ta * stepM).takeIf { it in 0.0..FARTHEST_M }
 

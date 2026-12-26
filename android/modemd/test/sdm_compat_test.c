@@ -5,7 +5,7 @@
  * - NR PHY SSB SINR (0xF1 8) in packed 7-bit (7.02/7.03) and 8-bit (9.00) layouts -> 0x83:14; 0xF1 9 (PDSCH SINR) not summed
  * - NR PHY CSI Report (0xF1 29) fallback rank/CQI -> 0x83:6
  * - ICD 7.03 LTE L2 PDCP (0x02:0x4C) [upMs, 0, downMs] header in voice_record()
- * - NB-IoT RRC (0x02:0x81, v61): kept as a message, its fragments joined
+ * - NB-IoT RRC (0x02:0x81, v64): kept as a message, its fragments joined
  *
  * Build & run on host:
  *   cc -Wall -Wextra -Wno-unused-function -Werror -fsanitize=address,undefined -I android/modemd/test/host \
@@ -217,7 +217,7 @@ static void test_dm_port(void) {
     CHECK(DM_PORTS_N == 2 && !strcmp(DM_PORTS[0], "/dev/umts_dm0") && !strcmp(DM_PORTS[1], "/dev/nr_dm0"), "dm port order");
 }
 
-/* NB-IoT RRC (LTE 0x81): each message kept in the ring, fragments joined like LTE 0x54's; SIM 2, as a Pixel 9 sends it. */
+/* NB-IoT RRC (LTE 0x81): each message kept in the ring, fragments joined like LTE 0x54's; SIM 2, as an Exynos 5400 sends it. */
 static void feed_nb(const char *hex) {
     uint8_t p[1024] = {0x7f};
     int n = unhex(hex, p + 15);

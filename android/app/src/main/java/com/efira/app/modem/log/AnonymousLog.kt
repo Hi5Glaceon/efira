@@ -180,10 +180,8 @@ object AnonymousLog {
             val snapshot = Reading.Cells(decoded, sdm = (record as? SdmRoundRecord)?.raw).let { SdmIdentity.with(it, identity.of(it)).snapshot }
             val stats = HashMap<Int, String>()
             val sims = snapshot.sims.map { sim ->
-                // How far the frequency is off may follow a low satellite's pass, which tells where and when.
-                val told = sim.diag?.let { it.copy(nbiot = it.nbiot?.copy(frequencyOffset = null)) }
                 // A counter that happens to equal a cell identity would look like one: drop that reading's statistics.
-                told?.let { diag -> diag.toJson(mask::code).toString().takeIf { it.names(long) == null && !known.namesSomebody(it) }?.let { stats[sim.slot] = it } }
+                sim.diag?.let { diag -> diag.toJson(mask::code).toString().takeIf { it.names(long) == null && !known.namesSomebody(it) }?.let { stats[sim.slot] = it } }
                 SimRadio(
                     subscriptionId = sim.slot + 1, slot = sim.slot, carrier = networks[sim.slot] ?: "SIM ${sim.slot + 1}", mode = sim.mode,
                     cells = sim.cells.map(::cell), limited = sim.limited, packet = sim.packet, egprs = sim.egprs, carriers = sim.carriers,
@@ -198,7 +196,7 @@ object AnonymousLog {
             tac = cell.tac?.let { mask.area(cell.rat, it) }, cellId = cell.cellId?.let { mask.cell(cell.rat, it) }, pci = cell.pci?.let { mask.code(cell.rat, it) },
             arfcn = cell.arfcn, band = cell.band, bandwidthKhz = cell.bandwidthKhz, rsrp = cell.rsrp, rsrq = cell.rsrq, rssi = cell.rssi, sinr = cell.sinr,
             cqi = cell.cqi, timingAdvance = cell.timingAdvance, beam = cell.beam, csiRsrp = cell.csiRsrp, csiRsrq = cell.csiRsrq, csiSinr = cell.csiSinr,
-            timingAdvanceUs = cell.timingAdvanceUs, sinrReported = cell.sinrReported,
+            timingAdvanceUs = cell.timingAdvanceUs, sinrReported = cell.sinrReported, networks = cell.networks,
         )
 
         /** What was done to the modem, in the app's wording; not why it failed (that text comes from the phone). */

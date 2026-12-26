@@ -70,10 +70,10 @@ class SessionView(
     val linkHeld: com.efira.app.modem.LinkHeld = com.efira.app.modem.LinkHeld.NONE,
     /** What each SIM's NB-IoT cell broadcasts, its satellite included. */
     val nbiot: Map<Int, com.efira.app.modem.NbiotCellInfo> = emptyMap(),
-    /** What each LTE and NR cell broadcasts about using it, by CellRulesTracker.keyOf. */
-    val rules: Map<String, com.efira.app.modem.CellRules> = emptyMap(),
+    /** What an LTE or NR cell broadcasts about using it, by CellRulesTracker.keyOf; null if not read. */
+    val rules: (String) -> com.efira.app.modem.CellRules? = { null },
     /** Each SIM's registration and protection by technology, as signalled. */
-    val terms: Map<Int, Map<com.efira.app.modem.Rat, com.efira.app.modem.NetworkTerms>> = emptyMap(),
+    val terms: Map<Int, Map<com.efira.app.modem.CoreDomain, com.efira.app.modem.NetworkTerms>> = emptyMap(),
 )
 
 /**
@@ -119,8 +119,9 @@ class ModemSession private constructor(
     private val bands = Track<Timed<Map<Int, com.efira.app.modem.CapabilityBands>>> { it.at }
     private val vendors = Track<Timed<Map<String, com.efira.app.modem.EnbVendor>>> { it.at }
     private val frames = Track<Timed<Map<Int, com.efira.app.modem.NrFrame>>> { it.at }
-    private val rules = Track<Timed<Map<String, com.efira.app.modem.CellRules>>> { it.at }
-    private val terms = Track<Timed<Map<Int, Map<com.efira.app.modem.Rat, com.efira.app.modem.NetworkTerms>>>> { it.at }
+    /** One entry a change, of the cell it names ([rulesOf]). */
+    private val rules = Track<Timed<Pair<String, com.efira.app.modem.CellRules>>> { it.at }
+    private val terms = Track<Timed<Map<Int, Map<com.efira.app.modem.CoreDomain, com.efira.app.modem.NetworkTerms>>>> { it.at }
     private val umts = Track<Timed<Map<Int, com.efira.app.modem.UmtsCellInfo>>> { it.at }
     private val nbiot = Track<Timed<Map<Int, com.efira.app.modem.NbiotCellInfo>>> { it.at }
     private val linkHelds = Track<Timed<com.efira.app.modem.LinkHeld>> { it.at }
@@ -156,6 +157,13 @@ class ModemSession private constructor(
      */
     private val identity = com.efira.app.modem.sec.SdmIdentity(android = com.efira.app.modem.sec.ShannonSource.likely(meta.chip, meta.baseband))
     private val identities = HashMap<Long, Map<Int, com.efira.app.modem.sec.SdmIdentity.Identity>>()
+
+    /** Channels and PCIs of serving cells the modem named by identity only, by reading ([com.efira.app.modem.qc.LastRadio]). */
+    private val lastRadio = com.efira.app.modem.qc.LastRadio()
+    private val radios = HashMap<Long, Map<Int, com.efira.app.modem.qc.LastRadio.Radio>>()
+
+    /** The networks of each cell that several share, by CellRulesTracker.keyOf. A cell keeps them, so no time is held. */
+    private val sharedCells = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     /**
      * Signalling reassembly state: segmented messages, messages split across two logs, and the Shannon decoder state
@@ -264,6 +272,15 @@ class ModemSession private constructor(
      */
     fun addReading(reading: Reading.Cells): Reading = addReading(reading.record(), reading)
 
+    /** Adds a reading made after its moment ([Reading.Cells.past]), before the one of [now]; left out where the log has gone past it. */
+    fun addPast(reading: Reading.Cells, now: Long) = synchronized(lock) {
+        val at = reading.snapshot.takenAt
+        if (at < now && at > (lastReadingAt ?: Long.MIN_VALUE)) addReading(reading)
+    }
+
+    /** A reading that is shown and not added ([Reading.Cells.held]), with what the session knows of its cells. */
+    fun shown(reading: Reading.Cells): Reading = synchronized(lock) { withNetworks(reading) }
+
     /** Adds the raw logs of one diagnostics-helper round. */
     fun addSignals(raws: List<QcLogRaw>) = synchronized(lock) {
         if (raws.isEmpty()) return@synchronized
@@ -349,15 +366,31 @@ class ModemSession private constructor(
         // Now, and whenever the reading is unpacked again.
         val named = identity.of(given)
         if (named.isNotEmpty()) identities[ref] = named
-        val reading = com.efira.app.modem.sec.SdmIdentity.with(given, named)
-        for (event in processor.onReading(reading.snapshot)) slot(event.slot)?.let { events[it].add(event) }
+        val placed = lastRadio.of(given)
+        if (placed.isNotEmpty()) radios[ref] = placed
+        val reading = com.efira.app.modem.qc.LastRadio.with(com.efira.app.modem.sec.SdmIdentity.with(given, named), placed)
+        for (event in processor.onReading(reading.snapshot)) slot(event.slot)?.let { events[it].insert(event) }
         linkHold.on(reading.snapshot)?.let { linkHelds.add(Timed(at, it)) }
         for (sim in reading.snapshot.sims) {
             val sample = sampleOf(at, sim)?.pooled(pool) ?: continue
             slot(sim.slot)?.let { samples[it].add(sample) }
             sim.primary?.let { cell -> slot(sim.slot)?.let { ingestServed(it, at, cell) } }
         }
-        return reading
+        return withNetworks(reading)
+    }
+
+    /** [reading] with the networks its serving cells list, where a SIB1 was read ([CellNetworks]). */
+    private fun withNetworks(reading: Reading): Reading {
+        if (reading !is Reading.Cells || sharedCells.isEmpty()) return reading
+        var told = false
+        val sims = reading.snapshot.sims.map { sim ->
+            val primary = sim.primary ?: return@map sim
+            val networks = com.efira.app.modem.CellRulesTracker.keyOf(primary)?.let(sharedCells::get)
+            if (networks == null || networks == primary.networks) return@map sim
+            told = true
+            sim.copy(cells = sim.cells.map { if (it === primary) it.copy(networks = networks) else it })
+        }
+        return if (told) reading.copy(snapshot = reading.snapshot.copy(sims = sims)) else reading
     }
 
     private fun ingestServed(slot: Int, at: Long, cell: RadioCell) {
@@ -394,7 +427,7 @@ class ModemSession private constructor(
             slot(message.sim - 1)?.let { messages[it].add(message) }
             identity.on(message)
         }
-        for (event in changes.events) slot(event.slot)?.let { events[it].add(event) }
+        for (event in changes.events) slot(event.slot)?.let { events[it].insert(event) }
         keep(at, changes)
     }
 
@@ -413,14 +446,18 @@ class ModemSession private constructor(
         changes.vendors?.let { vendors.add(Timed(at, it)) }
         changes.frames?.let { frames.add(Timed(at, it)) }
         changes.umts?.let { umts.add(Timed(at, it)) }
+        changes.rules?.forEach { (cell, told) ->
+            rules.add(Timed(at, cell to told))
+            com.efira.app.modem.CellNetworks.join(told.networks)?.let { sharedCells[cell] = it }
+        }
+        // Every connection names its algorithms again, mostly the same ones.
+        changes.terms?.let { if (terms.size == 0 || terms[terms.size - 1].value != it) terms.add(Timed(at, it)) }
         changes.nbiot?.let { nbiot.add(Timed(at, it)) }
-        changes.rules?.let { rules.add(Timed(at, it)) }
-        changes.terms?.let { terms.add(Timed(at, it)) }
     }
 
     private fun ingestNote(note: NoteRecord) {
         touch(note.at)
-        slot(note.slot)?.let { events[it].add(ModemEvent(note.at, note.slot, NOTE_TITLE, note.text)) }
+        slot(note.slot)?.let { events[it].insert(ModemEvent(note.at, note.slot, NOTE_TITLE, note.text)) }
     }
 
     /**
@@ -440,7 +477,7 @@ class ModemSession private constructor(
         val event = if (named != null) ModemEvent(line.at, line.slot, named.groupValues[1], named.groupValues[2].ifEmpty { null })
         else ModemEvent(line.at, line.slot, APP_TITLE, line.text)
         val target = slot(line.slot)
-        if (target != null) events[target].add(event) else for (track in events) track.add(event)
+        if (target != null) events[target].insert(event) else for (track in events) track.insert(event)
     }
 
     private fun ingestUnmark(record: UnmarkRecord) {
@@ -757,6 +794,10 @@ class ModemSession private constructor(
     /** The latest state without unpacking a reading (the live page has its own). */
     fun latest(): SessionView = snapshot(Long.MAX_VALUE)(null, lastReadingAt)
 
+    /** The CSI-RS ports RRC set for the serving NR [cell] of the SIM in [slot] by [at]; null unless it was told for this very cell. */
+    fun csiPortsAt(slot: Int, at: Long, cell: RadioCell): Int? =
+        cell.pci?.let { pci -> cell.arfcn?.let { arfcn -> ports.last(at)?.value?.of(slot, pci, arfcn.toLong(), primary = false) } }
+
     /** The random accesses of the SIM in [slot] known at [at], the recent ones, newest last. */
     fun accessesAt(slot: Int, at: Long): List<RachAccess> = rach.last(at)?.value?.get(slot).orEmpty()
 
@@ -781,9 +822,9 @@ class ModemSession private constructor(
         val made = vendors.last(at)?.value.orEmpty()
         val framed = frames.last(at)?.value.orEmpty()
         val umtsTold = umts.last(at)?.value.orEmpty()
-        val nbiotTold = nbiot.last(at)?.value.orEmpty()
-        val ruled = rules.last(at)?.value.orEmpty()
+        val ruled = rules
         val termed = terms.last(at)?.value.orEmpty()
+        val nbiotTold = nbiot.last(at)?.value.orEmpty()
         val held = linkHelds.last(at)?.value ?: com.efira.app.modem.LinkHeld.NONE
         // The span up to the newest reading shown, as far as a chart zooms out. A view into the track (no copy of up to
         // HISTORY_MOST samples twice per reading); its start is found by track keys, then by sample times (an early
@@ -798,7 +839,7 @@ class ModemSession private constructor(
             track.upTo(at).subList(from, upTo)
         }
         val ahead = (0 until SLOTS).associateWith { slot -> after(samples[slot], at, charts.getValue(slot)) }
-        return { reading, readingAt -> SessionView(at, reading, readingAt, place, shownMessages, shownEvents, accesses, bearers, cyclic, charts, named, called, ahead, configured, broadcast, link, told, capable, made, framed, umtsTold, held, nbiotTold, ruled, termed) }
+        return { reading, readingAt -> SessionView(at, reading, readingAt, place, shownMessages, shownEvents, accesses, bearers, cyclic, charts, named, called, ahead, configured, broadcast, link, told, capable, made, framed, umtsTold, held, nbiotTold, { cell -> rulesOf(ruled, cell, at) }, termed) }
     }
 
     /**
@@ -829,8 +870,9 @@ class ModemSession private constructor(
             else -> return null
         }
         // Its cells as ingestReading named them.
-        val named = synchronized(lock) { identities[ref.key] }
-        val reading = if (named != null && decoded is Reading.Cells) com.efira.app.modem.sec.SdmIdentity.with(decoded, named) else decoded
+        val (named, placed) = synchronized(lock) { identities[ref.key] to radios[ref.key] }
+        val whole = if (decoded !is Reading.Cells) decoded else com.efira.app.modem.qc.LastRadio.with(com.efira.app.modem.sec.SdmIdentity.with(decoded, named.orEmpty()), placed.orEmpty())
+        val reading = withNetworks(whole)
         lastDecoded = ref to reading
         return reading
     }
@@ -929,6 +971,7 @@ class ModemSession private constructor(
         ): ModemSession = ModemSession(file, meta, processor, LogWriter(file, meta), shannon, preset).apply {
             // Before the log's first moment, so that every moment of it has them.
             keep(0, processor.known())
+            processor.logBegan()
         }
 
         /**
@@ -1025,4 +1068,10 @@ class ModemSession private constructor(
         }
         flushBatch()
     }
+}
+
+/** A cell's rules at [at]: its last change before, found by walking back (a few entries a cell). */
+private fun rulesOf(track: Track<Timed<Pair<String, com.efira.app.modem.CellRules>>>, cell: String, at: Long): com.efira.app.modem.CellRules? {
+    for (index in track.count(at) - 1 downTo 0) track[index].value.let { (named, told) -> if (named == cell) return told }
+    return null
 }
