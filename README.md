@@ -20,7 +20,7 @@ A mobile network monitor for Android that reads straight from the modem.
 
 | With | On | Efira reads |
 |---|---|---|
-| **Root** | Qualcomm, Samsung Exynos, Google Tensor, MediaTek; UNISOC (untested) | The modem's own diagnostics |
+| **Root** | Qualcomm, Samsung Exynos, Google Tensor, MediaTek; UNISOC(?) | The modem's own diagnostics |
 | **Shizuku**, no root | Samsung with Exynos or Snapdragon, UNISOC, MediaTek phones with a built-in modem logger (Xiaomi, vivo, Samsung) | The modem's own log, live: carriers, speeds, signalling and calls |
 | | Other phones | The carriers in use and radio events |
 | **Neither** | Any phone | What Android reports, through [NetMonster Core](https://github.com/mroczis/netmonster-core) |
