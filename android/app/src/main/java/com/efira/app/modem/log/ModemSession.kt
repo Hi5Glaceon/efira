@@ -70,6 +70,10 @@ class SessionView(
     val linkHeld: com.efira.app.modem.LinkHeld = com.efira.app.modem.LinkHeld.NONE,
     /** What each SIM's NB-IoT cell broadcasts, its satellite included. */
     val nbiot: Map<Int, com.efira.app.modem.NbiotCellInfo> = emptyMap(),
+    /** What each LTE and NR cell broadcasts about using it, by CellRulesTracker.keyOf. */
+    val rules: Map<String, com.efira.app.modem.CellRules> = emptyMap(),
+    /** Each SIM's registration and protection by technology, as signalled. */
+    val terms: Map<Int, Map<com.efira.app.modem.Rat, com.efira.app.modem.NetworkTerms>> = emptyMap(),
 )
 
 /**
@@ -115,6 +119,8 @@ class ModemSession private constructor(
     private val bands = Track<Timed<Map<Int, com.efira.app.modem.CapabilityBands>>> { it.at }
     private val vendors = Track<Timed<Map<String, com.efira.app.modem.EnbVendor>>> { it.at }
     private val frames = Track<Timed<Map<Int, com.efira.app.modem.NrFrame>>> { it.at }
+    private val rules = Track<Timed<Map<String, com.efira.app.modem.CellRules>>> { it.at }
+    private val terms = Track<Timed<Map<Int, Map<com.efira.app.modem.Rat, com.efira.app.modem.NetworkTerms>>>> { it.at }
     private val umts = Track<Timed<Map<Int, com.efira.app.modem.UmtsCellInfo>>> { it.at }
     private val nbiot = Track<Timed<Map<Int, com.efira.app.modem.NbiotCellInfo>>> { it.at }
     private val linkHelds = Track<Timed<com.efira.app.modem.LinkHeld>> { it.at }
@@ -408,6 +414,8 @@ class ModemSession private constructor(
         changes.frames?.let { frames.add(Timed(at, it)) }
         changes.umts?.let { umts.add(Timed(at, it)) }
         changes.nbiot?.let { nbiot.add(Timed(at, it)) }
+        changes.rules?.let { rules.add(Timed(at, it)) }
+        changes.terms?.let { terms.add(Timed(at, it)) }
     }
 
     private fun ingestNote(note: NoteRecord) {
@@ -774,6 +782,8 @@ class ModemSession private constructor(
         val framed = frames.last(at)?.value.orEmpty()
         val umtsTold = umts.last(at)?.value.orEmpty()
         val nbiotTold = nbiot.last(at)?.value.orEmpty()
+        val ruled = rules.last(at)?.value.orEmpty()
+        val termed = terms.last(at)?.value.orEmpty()
         val held = linkHelds.last(at)?.value ?: com.efira.app.modem.LinkHeld.NONE
         // The span up to the newest reading shown, as far as a chart zooms out. A view into the track (no copy of up to
         // HISTORY_MOST samples twice per reading); its start is found by track keys, then by sample times (an early
@@ -788,7 +798,7 @@ class ModemSession private constructor(
             track.upTo(at).subList(from, upTo)
         }
         val ahead = (0 until SLOTS).associateWith { slot -> after(samples[slot], at, charts.getValue(slot)) }
-        return { reading, readingAt -> SessionView(at, reading, readingAt, place, shownMessages, shownEvents, accesses, bearers, cyclic, charts, named, called, ahead, configured, broadcast, link, told, capable, made, framed, umtsTold, held, nbiotTold) }
+        return { reading, readingAt -> SessionView(at, reading, readingAt, place, shownMessages, shownEvents, accesses, bearers, cyclic, charts, named, called, ahead, configured, broadcast, link, told, capable, made, framed, umtsTold, held, nbiotTold, ruled, termed) }
     }
 
     /**
