@@ -4933,7 +4933,8 @@
     const shownView = () => $('v-' + (pageOf(tab) ? 'pg' : tab));
     views.addEventListener('pointerdown', (e) => {
       g = null;
-      if (!turnable() || !e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0) || takenSideways(e.target)) return;
+      // A mouse dragged across a chart picks a stretch of it ([wireChart]), a finger still turns the page.
+      if (!turnable() || !e.isPrimary || (e.pointerType === 'mouse' && (e.button !== 0 || e.target.closest('.plot'))) || takenSideways(e.target)) return;
       g = { id: e.pointerId, mouse: e.pointerType === 'mouse', x: e.clientX, y: e.clientY, on: false, samples: [[e.clientX, performance.now()]] };
     });
     views.addEventListener('pointermove', (e) => {
@@ -5591,6 +5592,8 @@
       e.preventDefault();
       pause();
       setMoment(e.key === 'Home' ? start : end);
+    } else if (e.key === 'Escape' && !e.defaultPrevented && chartZoom) {
+      unzoomCharts();
     }
   });
 
@@ -11786,6 +11789,9 @@
   const PAD = { l: 44, r: 10, t: 6, b: 20 };
   const STEPS_MS = [1e3, 2e3, 5e3, 10e3, 15e3, 30e3, 60e3, 120e3, 300e3, 600e3, 900e3, 1800e3, 3600e3, 7200e3, 14400e3];
   let chartSpan = 120e3;
+  // A stretch picked with the mouse on a chart (dragged across it): it stays in sight while the moment moves on, until a
+  // double-click, Esc or a span's button lets the charts follow the moment again.
+  let chartZoom = null;
   let charts = [];
   let hoverAt = null;
   let window2 = { from: 0, to: 1 };
@@ -11803,11 +11809,8 @@
       button.type = 'button';
       button.title = label;
       button.dataset.ms = String(ms);
-      button.setAttribute('aria-pressed', String(ms === chartSpan));
-      button.addEventListener('click', () => {
-        for (const b of document.querySelectorAll('.spans button')) b.setAttribute('aria-pressed', String(Number(b.dataset.ms) === ms));
-        setSpan(ms);
-      });
+      button.setAttribute('aria-pressed', String(!chartZoom && ms === chartSpan));
+      button.addEventListener('click', () => setSpan(ms));
       seg.append(button);
     }
   }
@@ -11817,8 +11820,43 @@
   let spanMove = null;
 
   function setSpan(ms) {
-    const before = { from: window2.from, to: window2.to };
+    chartZoom = null;
     chartSpan = ms;
+    markSpans();
+    moveWindow();
+  }
+
+  /** A span's button pressed in every row of them, none while a stretch picked with the mouse is in sight. */
+  function markSpans() {
+    for (const b of document.querySelectorAll('.spans button')) b.setAttribute('aria-pressed', String(!chartZoom && Number(b.dataset.ms) === chartSpan));
+  }
+
+  /** The charts on the stretch from [a] to [b] (dragged across a chart): at least a second, within the log. */
+  function zoomCharts(a, b) {
+    let from = Math.max(start, Math.min(a, b));
+    let to = Math.min(end, Math.max(a, b));
+    if (to - from < 1000) {
+      from = Math.max(start, Math.min(end - 1000, (from + to) / 2 - 500));
+      to = Math.min(end, from + 1000);
+    }
+    if (!(to > from)) return;
+    chartZoom = { from, to };
+    markSpans();
+    moveWindow();
+  }
+
+  /** Back to the span around the moment; false where no stretch was picked. */
+  function unzoomCharts() {
+    if (!chartZoom) return false;
+    chartZoom = null;
+    markSpans();
+    moveWindow();
+    return true;
+  }
+
+  /** The charts from the stretch in sight to the one [chartWindow] gives now, smoothly where they are shown. */
+  function moveWindow() {
+    const before = { from: window2.from, to: window2.to };
     const shown = (tab === 'ch' ? charts : []).concat(pageShown() ? pageCharts : []);
     if (!(before.to > before.from) || !shown.length || matchMedia('(prefers-reduced-motion: reduce)').matches) {
       spanMove = null;
@@ -11852,6 +11890,10 @@
     if (!spanMove) return b;
     const a = spanMove.a;
     const k = spanMove.k;
+    // The moment out of one of them (a stretch picked away from it): the ends go straight from the one to the other.
+    if (!(moment >= a.from && moment <= a.to && moment >= b.from && moment <= b.to)) {
+      return { from: a.from + (b.from - a.from) * k, to: a.to + (b.to - a.to) * k };
+    }
     const spanA = a.to - a.from;
     const spanB = b.to - b.from;
     const span = Math.exp(Math.log(spanA) + (Math.log(spanB) - Math.log(spanA)) * k);
@@ -11863,6 +11905,7 @@
 
   /** The stretch in sight: the moment four fifths along, as the app keeps the newest reading near the right edge. */
   function chartWindow() {
+    if (chartZoom) return chartZoom;
     if (!chartSpan || chartSpan >= end - start) return { from: start, to: end };
     let from = moment - chartSpan * 0.8;
     from = Math.max(start, Math.min(end - chartSpan, from));
@@ -11917,9 +11960,11 @@
     const cross = el('i', 'cross');
     cross.hidden = true;
     const mark = el('i', 'mark');
-    plot.append(canvas, cross, mark);
+    const sel = el('i', 'sel');
+    sel.hidden = true;
+    plot.append(canvas, sel, cross, mark);
     card.append(head, plot);
-    const chart = { def, lines, canvas, cross, mark, c, sim };
+    const chart = { def, lines, canvas, cross, mark, sel, c, sim };
     wireChart(chart);
     return { card, chart };
   }
@@ -12212,18 +12257,63 @@
   }
 
   function wireChart(chart) {
-    const { canvas } = chart;
+    const { canvas, sel } = chart;
+    // The mouse dragged across the chart picks a stretch to zoom in on (a click still moves the moment).
+    let drag = null;
+    let dragged = false;
+    let before = null;
+    const endDrag = () => {
+      drag = null;
+      sel.hidden = true;
+    };
+    canvas.addEventListener('pointerdown', (e) => {
+      dragged = false;
+      if (e.pointerType !== 'mouse' || e.button !== 0) return;
+      e.preventDefault();
+      drag = { x: e.offsetX, moved: false };
+      try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* gone already */ }
+    });
     canvas.addEventListener('pointermove', (e) => {
       if (e.pointerType !== 'mouse') return;
       const i = nearestIndex(chart.c, atX(chart, e.offsetX));
       hoverAt = i >= 0 ? chart.c.t[i] : null;
       updateCursor();
+      if (!drag) return;
+      if (Math.abs(e.offsetX - drag.x) >= 5) drag.moved = true;
+      if (!drag.moved) return;
+      const right = canvas.clientWidth - PAD.r;
+      const a = Math.max(PAD.l, Math.min(right, drag.x));
+      const b = Math.max(PAD.l, Math.min(right, e.offsetX));
+      sel.style.left = Math.min(a, b) + 'px';
+      sel.style.width = Math.abs(b - a) + 'px';
+      sel.hidden = false;
     });
+    canvas.addEventListener('pointerup', (e) => {
+      if (!drag) return;
+      const { x, moved } = drag;
+      endDrag();
+      if (!moved) return;
+      dragged = true;
+      zoomCharts(atX(chart, x), atX(chart, e.offsetX));
+    });
+    canvas.addEventListener('pointercancel', endDrag);
     canvas.addEventListener('pointerleave', () => {
       hoverAt = null;
       updateCursor();
     });
     canvas.addEventListener('click', (e) => {
+      if (dragged) {
+        dragged = false;
+        return;
+      }
+      // A double-click lets the charts follow the moment again, with the moment and the playing as before its first click.
+      if (e.detail === 2 && chartZoom && before) {
+        unzoomCharts();
+        setMoment(before.moment);
+        if (before.playing && !playing) play();
+        return;
+      }
+      if (e.detail === 1) before = { moment, playing };
       pause();
       const i = nearestIndex(chart.c, atX(chart, e.offsetX));
       setMoment(i >= 0 ? chart.c.t[i] : atX(chart, e.offsetX));
