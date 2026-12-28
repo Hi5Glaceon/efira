@@ -84,6 +84,11 @@ maps work in any build.
 | [`android/tools/asn1`](android/tools/asn1) | The 3GPP RRC schemas used by the signalling decoder |
 | [`viewer`](viewer) | The web log viewer: a small Java service and its page |
 
+## Sponsor
+
+[Support the development of Efira](https://github.com/sponsors/reyzzxx): sponsorship goes towards AI tokens, test phones
+and the server.
+
 ## Licence
 
 Efira is free software under the [GNU General Public License v3.0](LICENSE). Third-party libraries, data, fonts and
