@@ -1502,7 +1502,8 @@ class MediatekSource internal constructor(
                 // has no NR.
                 radio = radio.copy(mode = when {
                     rat == Rat.NR -> NetworkMode.NR_SA
-                    radio.primary?.rat != Rat.LTE -> radio.mode
+                    // Nothing of the modem's about LTE this round: as it was.
+                    radio.primary?.rat != Rat.LTE || lte == null && !paused -> radio.mode
                     radio.mode == NetworkMode.NR_NSA -> NetworkMode.NR_NSA
                     diag.carriers.any { it.slot > 0 && it.state == 2 } -> NetworkMode.LTE_CA
                     else -> NetworkMode.LTE

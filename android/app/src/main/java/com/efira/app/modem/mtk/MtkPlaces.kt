@@ -23,10 +23,8 @@ class MtkPlaces(private val stacks: MtkStacks) {
     private val bySim = HashMap<Int, Named?>()
     private val byStack = HashMap<Int, Named?>()
 
-    /** A cell's identity; [area] for GSM alone, whose 16-bit cell identity is used again in the next location area. */
-    private data class Identity(val rat: Rat, val area: Int?, val cellId: Long)
-
-    private fun identity(rat: Rat, area: Int?, cellId: Long) = Identity(rat, area.takeIf { rat == Rat.GSM }, cellId)
+    /** A cell's identity on a SIM; [area] for GSM alone, whose 16-bit cell identity is used again in the next location area. */
+    private data class Identity(val slot: Int, val rat: Rat, val area: Int?, val cellId: Long)
 
     /** The cell (channel, PCI) each identity was first seen on, the last [KEPT] identities. */
     private val seen = object : LinkedHashMap<Identity, Pair<Int?, Int?>>() {
@@ -43,7 +41,7 @@ class MtkPlaces(private val stacks: MtkStacks) {
     /** [sim] with its serving cell named where it had no identity. */
     fun fill(sim: SimRadio): SimRadio {
         val cell = sim.cells.firstOrNull { it.role == CellRole.PRIMARY } ?: return sim
-        val made = named(cell, of(sim, cell.rat)?.takeIf { it.rat == cell.rat })
+        val made = named(cell, of(sim, cell.rat)?.takeIf { it.rat == cell.rat }, sim.slot)
         return if (made === cell) sim else sim.copy(cells = sim.cells.map { if (it === cell) made else it })
     }
 
@@ -54,20 +52,21 @@ class MtkPlaces(private val stacks: MtkStacks) {
         return byStack[first + slot]
     }
 
-    private fun named(cell: RadioCell, named: Named?): RadioCell {
+    private fun named(cell: RadioCell, named: Named?, slot: Int): RadioCell {
+        fun identity(area: Int?, cellId: Long) = Identity(slot, cell.rat, area.takeIf { cell.rat == Rat.GSM }, cellId)
         // A GSM cell's BSIC may come later than its channel.
         val on = cell.arfcn to cell.pci.takeIf { cell.rat != Rat.GSM }
         cell.cellId?.let { id ->
             // Android may leave the area out; NAS tells it of the same cell.
-            seen[identity(cell.rat, cell.tac ?: named?.area?.takeIf { named.cellId == id }, id)] = on
+            seen[identity(cell.tac ?: named?.area?.takeIf { named.cellId == id }, id)] = on
             if (named?.cellId != id) return cell
             // On a cell several networks share, RRC and Android may name another one than the SIM is registered in.
             return if (cell.mcc == named.mcc && cell.mnc == named.mnc && cell.tac != null) cell
             else cell.copy(mcc = named.mcc, mnc = named.mnc, tac = cell.tac ?: named.area)
         }
         if (named == null) return cell
-        // Seen before by its identity alone, it is taken for this one.
-        val first = seen.getOrPut(identity(named.rat, named.area, named.cellId)) { seen.remove(identity(named.rat, null, named.cellId)) ?: on }
+        // Seen before without its area, it is taken for this one.
+        val first = seen.getOrPut(identity(named.area, named.cellId)) { seen.remove(identity(null, named.cellId)) ?: on }
         if (first != on) return cell
         return cell.copy(mcc = named.mcc, mnc = named.mnc, tac = named.area, cellId = named.cellId)
     }

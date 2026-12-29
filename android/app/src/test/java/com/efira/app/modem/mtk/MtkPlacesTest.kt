@@ -131,6 +131,20 @@ class MtkPlacesTest {
         assertEquals("001 01 100 20254", first.named(cell(Rat.GSM, 71, null)))
     }
 
+    /** Both SIMs on 2G, on two cells with one identity in two areas: neither's keeps the other's from being named. */
+    @Test
+    fun aGsmCellIsKnownToItsOwnSim() {
+        for (other in listOf(0, 1)) {
+            val places = Nas()
+            places.told(rac(active = 2, tech = 1, area = 200, cellId = 20_254), stack = 2 - other)
+            places.named(cell(Rat.GSM, 71, null, id = 20_254), slot = other)
+            assertEquals("001 01 200 20254", places.named(cell(Rat.GSM, 85, null), slot = 1 - other))
+            // The other SIM's NAS, late, still does not name its next cell.
+            places.told(rac(active = 2, tech = 1, area = 100, cellId = 20_254), stack = 1 + other)
+            assertEquals(none, places.named(cell(Rat.GSM, 90, null), slot = other))
+        }
+    }
+
     /**
      * A Dimensity 800U numbers its engineering messages' stacks from 2: "2" is SIM 1's there, SIM 2's on the others.
      * Until it is known which, an LTE cell stays unnamed rather than get the other SIM's.

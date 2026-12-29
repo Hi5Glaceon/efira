@@ -367,6 +367,37 @@ class MtkIcdTest {
         // Half a carrier off it is the same cell, by another number.
         val middle = nrOf(listOf(measuredNr(400, 0, 248, 641760, 78, -95), dci(0, 643296))).single()
         assertEquals("641760 -95.0", "${middle.arfcn} ${middle.rsrp}")
+        // Unless the configurations have it as another one's SSB, or the measured one's middle elsewhere.
+        fun config(arfcn: Int, middle: Int) = record(MtkIcdLayouts.NR_CONFIG, 32, 60_000 + arfcn.toLong(), mapOf("Physical Cell ID" to 248, "DL NARFCN" to arfcn.toLong(), "DL Frequency Band" to 3, "DL Carrier Bandwidth" to 3, "DL BWP SCS" to 0, "DL Center Frequency" to middle.toLong()))
+        fun near(named: Int, vararg configs: MtkNr.Record) = nrOf(listOf(measuredNr(400, 0, 248, 372750, 3, -95), dci(0, named)) + configs).single().let { "${it.arfcn} ${it.rsrp}" }
+        assertEquals("376750 null", near(376750, config(372750, 373000), config(376750, 377000)))
+        assertEquals("376750 null", near(376750, config(372750, 373000)))
+        assertEquals("372750 -95.0", near(373000, config(372750, 373000)))
+        // Named without a channel it is on none that another carrier has.
+        val named = record(MtkIcdLayouts.NR_DCI, 13, 200, mapOf("Carrier Index" to 1, "Phys Cell ID" to 248))
+        assertEquals(listOf(0), nrOf(listOf(measuredNr(100, 0, 248, 372750, 3, -90), named)).map { it.cc })
+    }
+
+    /** What was last said of an index is of the cell it had then, however it is said: by DCIs, uplink or receive chains. */
+    @Test
+    fun anOldNameDoesNotOutliveANewNrMeasurement() {
+        val names = listOf(
+            record(MtkIcdLayouts.NR_DCI, 13, 700, mapOf("Carrier Index" to 0, "Phys Cell ID" to 100)),
+            record(MtkNrLayouts.DCI, 10, 700, mapOf("Cell Index" to 0, "Physical Cell ID" to 100, "NARFCN" to 372750, "Num of DCI 1_1" to 100)),
+            record(MtkIcdLayouts.NR_PUSCH_STATS, 7, 700, mapOf("Cell Index" to 0, "Avg Configure Power" to twos(-3, 8), "Physical Cell ID" to 100, "NARFCN" to 372750, "Band" to 3)),
+        )
+        fun chains(code: Int, kind: String) = record(code, 5, 700, mapOf("PCI" to 100, "Carrier index" to 0), listOf(
+            (0..3).associate { "$kind RSRP RX$it" to twos(-110 - it, 16) } + (0..3).associate { "$kind SNR RX$it" to twos(9, 16) },
+        ))
+        for (name in names) {
+            val cell = nrOf(listOf(measuredNr(900, 0, 100, 372750, 3, -110), name, measuredNr(100, 0, 200, 641760, 78, -85))).single()
+            assertEquals("200 641760 -85.0 null", cell.let { "${it.pci} ${it.arfcn} ${it.rsrp} ${it.ulPower}" })
+        }
+        // The same PCI on another channel: the chains and the tracking signal are the old cell's too.
+        val old = listOf(measuredNr(900, 0, 100, 372750, 3, -110), chains(MtkIcdLayouts.NR_SSB_RX, "Sync SSB"), chains(MtkIcdLayouts.NR_TRS_RX, "Sync TRS"))
+        fun of(records: List<MtkNr.Record>) = MtkNr.statistics(records)!!.getJSONArray("nr").getJSONObject(0)
+        assertTrue(of(old).let { it.has("rx") && it.has("csinr") })
+        assertFalse(of(old + measuredNr(100, 0, 100, 376750, 3, -85)).let { it.has("rx") || it.has("csinr") })
     }
 
     /** A round may bring records of an SCell alone: the SIM stays on its cell. */
@@ -383,6 +414,11 @@ class MtkIcdTest {
             val kept = MediatekSource.withRecords(cells(sim.copy(mode = mode, cells = listOf(cell))), listOf(measuredNr(100, 1, 99, 154570, 28, -95))).snapshot.sims[0]
             assertEquals(mode, kept.mode)
             assertEquals(cell.rat, kept.primary?.rat)
+        }
+        // Nor does it end what Android says of LTE.
+        for (mode in listOf(NetworkMode.LTE_CA, NetworkMode.NR_NSA)) {
+            val kept = MediatekSource.withRecords(cells(sim.copy(mode = mode, cells = listOf(on.copy(rat = Rat.LTE, arfcn = 1300)))), listOf(measuredNr(100, 1, 99, 154570, 28, -95))).snapshot.sims[0]
+            assertEquals(mode, kept.mode)
         }
     }
 

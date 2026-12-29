@@ -954,8 +954,9 @@ object MtkNr {
     /**
      * NR carriers of [records] (any order) as the Qualcomm helper's JSON {"carriers":[],"nr":[…]}: one per L1 carrier
      * index, PCell (index 0) first; null without any. An SCell no longer measured ([measured], [measuring]) is dropped
-     * along with anything else of the last seconds under its index, as RRC released it. As on LTE, the CSI, BLER, grants,
-     * beam and power of an index begin with the cell it has now ([Measurings.changedNr]), its rates run on.
+     * along with anything else of the last seconds under its index, as RRC released it. As on LTE, all said of an index
+     * begins with the cell it has now ([Measurings.changedNr]): which cell that is, its CSI, BLER, grants, levels and power.
+     * Only the rates run on.
      */
     fun statistics(records: List<Record>, measured: Measurings = Measurings.of(records)): JSONObject? {
         val fresh = records.filter { r ->
@@ -992,24 +993,23 @@ object MtkNr {
             for (c in configs(r.body)) settings[c.pci to c.arfcn] = c
         }
         for (r in fresh) when (r.code) {
-            NR_SSB_RX -> antennas(r.code, r.body)?.let { ssb[it.carrier] = it }
-            NR_TRS_RX -> antennas(r.code, r.body)?.let { trs[it.carrier] = it }
+            NR_SSB_RX -> antennas(r.code, r.body)?.takeIf { own(r, it.carrier) }?.let { ssb[it.carrier] = it }
+            NR_TRS_RX -> antennas(r.code, r.body)?.takeIf { own(r, it.carrier) }?.let { trs[it.carrier] = it }
             NR_CSIRS -> if (own(r, 0)) csiRs(r.body)?.let { csiRs = it }
             NR_SYNC_BEAM -> syncBeam(r.body)?.takeIf { own(r, it.carrier) }?.let { syncBeams[it.carrier] = it }
-            NR_DCI -> grants(r.body)?.let { g ->
+            NR_DCI -> grants(r.body)?.takeIf { own(r, it.carrier) }?.let { g ->
                 g.pci?.let { named[g.carrier] = it }
-                if (!own(r, g.carrier)) return@let
                 down.getOrPut(g.carrier) { ArrayList() } += g.down
                 up.getOrPut(g.carrier) { ArrayList() } += g.up
             }
-            DCI -> dci(r.body)?.let { cells[it.carrier] = it }
+            DCI -> dci(r.body)?.takeIf { own(r, it.carrier) }?.let { cells[it.carrier] = it }
             PDSCH -> pdsch(r.body)?.let { pdsch[it.carrier] = it; period(r, it.carrier, periods, seconds); if (own(r, it.carrier)) ownDown += it.carrier }
             CSI -> csi(r.body).filter { own(r, it.carrier) }.forEach { one ->
                 val prev = csi[one.carrier]
                 csi[one.carrier] = Csi(one.carrier, one.cqi ?: prev?.cqi, one.rank ?: prev?.rank, one.pmi ?: prev?.pmi)
             }
             UL -> ul(r.body)?.let { ul[it.carrier] = it; period(r, it.carrier, periods, seconds); if (own(r, it.carrier)) ownUp += it.carrier }
-            NR_PUSCH_STATS -> puschStats(r.body)?.let { puschStats[it.carrier] = it }
+            NR_PUSCH_STATS -> puschStats(r.body)?.takeIf { own(r, it.carrier) }?.let { puschStats[it.carrier] = it }
             SERVING -> serving(r.body)?.takeIf { s -> s.carrier == null || (s.carrier to (s.pci to s.arfcn)) !in stopped }?.let {
                 // In the order of their last measurement.
                 serving.remove(it.pci to it.arfcn)
@@ -1026,21 +1026,20 @@ object MtkNr {
             val cell = cells[index]
             // The cell, in order: as the DCIs name it (DCI Info, else DCI Stats); the last measurement for this carrier
             // index (the cell before a change is still in the last seconds); the only cell measured. Its channel only from
-            // a record of the same cell: another carrier's, or the one before a change, may have its PCI. A channel within
-            // half a carrier is the same cell's, should the DCIs name the carrier's middle.
+            // a record of the same cell: another carrier's, or the one before a change, may have its PCI.
             val ps = puschStats[index]
             val pciNamed = named[index] ?: cell?.pci ?: ps?.pci
             val arfcnNamed = cell?.takeIf { it.pci == null || it.pci == pciNamed }?.arfcn ?: ps?.takeIf { it.pci == null || it.pci == pciNamed }?.arfcn
-            fun near(arfcn: Long) = arfcnNamed == null || abs(nrArfcnMhz(arfcn.toInt()) - nrArfcnMhz(arfcnNamed.toInt())) <= HALF_CARRIER_MHZ
             val measured = pciNamed?.let { p ->
-                val same = serving.values.filter { it.pci == p && near(it.arfcn) }
-                serving[p to (arfcnNamed ?: -1L)] ?: same.lastOrNull { it.carrier == index } ?: same.lastOrNull { it.carrier == null || arfcnNamed == null }
+                val same = serving.values.filter { it.pci == p && (arfcnNamed == null || sameCarrier(it, arfcnNamed, settings)) }
+                serving[p to (arfcnNamed ?: -1L)] ?: same.lastOrNull { it.carrier == index } ?: same.lastOrNull { it.carrier == null }
             }
                 ?: serving.values.lastOrNull { it.carrier == index }?.takeIf { pciNamed == null }
                 ?: serving.values.singleOrNull()?.takeIf { index == 0 && pciNamed == null }
             val pci = pciNamed ?: measured?.pci ?: continue
             val channel = measured?.arfcn ?: arfcnNamed
-            val set = settings.values.lastOrNull { it.pci == pci && (channel == null || it.arfcn == channel) }
+            val sets = settings.values.filter { it.pci == pci && (channel == null || it.arfcn == channel) }
+            val set = sets.lastOrNull { it.carrier == index } ?: sets.lastOrNull()
             val arfcn = channel ?: set?.arfcn ?: continue
             val o = JSONObject().put("cc", index).put("pcell", index == 0).put("pci", pci).put("arfcn", arfcn)
             (measured?.band ?: set?.band ?: ps?.band)?.let { o.put("band", it) }
@@ -1079,7 +1078,7 @@ object MtkNr {
             // "mbps" counts passed blocks (as the MAC does), "mbps_sched" every scheduled block (as the PHY).
             phy?.mbps?.let { o.put("mbps", it).put("mbps_sched", phy.sentMbps ?: it).put("tb", phy.blocks ?: 1) }
             phy?.bler?.takeIf { phy.blocks != 0 && index in ownDown }?.let { o.put("bler", it) }
-            (phy?.blocks?.let { it / (seconds[PDSCH to index] ?: 1.0) } ?: cell?.grants?.toDouble())?.let { o.put("dl_gr", it) }
+            (phy?.blocks?.takeIf { index in ownDown }?.let { it / (seconds[PDSCH to index] ?: 1.0) } ?: cell?.grants?.toDouble())?.let { o.put("dl_gr", it) }
             val granted = down[index].orEmpty()
             if (granted.isNotEmpty()) {
                 o.put("rbs", granted.map { it.rbs }.average()).put("mcs", granted.map { it.mcs }.average()).put("layers", granted.map { it.layers }.average())
@@ -1095,7 +1094,7 @@ object MtkNr {
             val sentUp = ul[index]
             sentUp?.sentMbps?.let { o.put("ul_mbps", it) }
             sentUp?.bler?.takeIf { sentUp.blocks != 0 && index in ownUp }?.let { o.put("ul_bler", it) }
-            (sentUp?.blocks?.let { it / (seconds[UL to index] ?: 1.0) } ?: cell?.ulGrants?.toDouble())?.let { o.put("ul_gr", it) }
+            (sentUp?.blocks?.takeIf { index in ownUp }?.let { it / (seconds[UL to index] ?: 1.0) } ?: cell?.ulGrants?.toDouble())?.let { o.put("ul_gr", it) }
             val sent = up[index].orEmpty()
             if (sent.isNotEmpty()) {
                 o.put("ul_rbs", sent.map { it.rbs }.average()).put("ul_mcs", sent.map { it.mcs }.average()).put("ul_layers", sent.map { it.layers }.average())
@@ -1120,6 +1119,22 @@ object MtkNr {
         layers(records)?.let { out.put("layers", JSONObject().put("nr", it)) }
         beams(records, stopped)?.let { out.put("nr_nb", it) }
         return out
+    }
+
+    /**
+     * Whether [arfcn], the channel the DCIs name for [cell]'s PCI, is that cell's: its SSB's, or the carrier's middle as its
+     * configuration in [settings] (by PCI and SSB) has it. Without one it may be up to half a carrier off.
+     */
+    private fun sameCarrier(cell: Serving, arfcn: Long, settings: Map<Pair<Int, Long>, Config>): Boolean {
+        fun apart(from: Long) = abs(nrArfcnMhz(from.toInt()) - nrArfcnMhz(arfcn.toInt()))
+        val middle = settings[cell.pci to cell.arfcn]?.dlMiddle
+        return when {
+            cell.arfcn == arfcn -> true
+            // Another cell's SSB.
+            cell.pci to arfcn in settings -> false
+            middle != null -> apart(middle) < 0.1
+            else -> apart(cell.arfcn) <= HALF_CARRIER_MHZ
+        }
     }
 
     /** The NR cells (PCI, channel) [records]' stack measured as serving in the last [SERVED_MS]. */
