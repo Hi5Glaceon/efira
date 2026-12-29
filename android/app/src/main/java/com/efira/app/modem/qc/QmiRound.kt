@@ -213,8 +213,9 @@ class QmiRound(private val frames: Map<String, QmiReply>, private val signalled:
         // SIB1 tells; there is none of NR here), and the location's cell stays, without a word of the system info.
         val system = sys.takeUnless { apart && limited }
         val serving = located.takeUnless { apart && !limited }
+        // Where the system info names no channel, the location's, being the same cell's; the list may be another cell's.
         val channel = if (system == null) loc?.nrArfcn
-            else system.nrArfcn ?: channels?.nrServing?.firstOrNull() ?: loc?.nrArfcn?.takeIf { serving != null }
+            else system.nrArfcn ?: loc?.nrArfcn?.takeIf { serving != null } ?: channels?.nrServing?.firstOrNull()?.takeUnless { apart }
         // As on LTE; here each network may have its own TAC and cell identity on the cell (38.331, PLMN-IdentityInfo).
         val named = system?.camp(Rat.NR)?.network
         val own = named?.takeIf { serving?.network != null && it != serving.network && system?.nrPci == serving.pci }
@@ -227,9 +228,9 @@ class QmiRound(private val frames: Map<String, QmiReply>, private val signalled:
             rsrp = serving?.rsrp ?: sig?.nrRsrp?.toDouble(), rsrq = serving?.rsrq ?: sig?.nrRsrq?.toDouble(), sinr = serving?.snr ?: sig?.nrSnr,
         )
         // Further serving channels are NR CA; QMI gives only their frequencies. The primary cell's need not be the first;
-        // where the list lacks it, it is the first one under another number or from another moment.
+        // where the list lacks it, it is the first one under another number. Around a cell change such a list is another cell's.
         val listed = channels?.nrServing.orEmpty()
-        for (other in if (channel in listed) listed.filter { it != channel } else listed.drop(1)) {
+        for (other in if (channel in listed) listed.filter { it != channel } else if (apart) emptyList() else listed.drop(1)) {
             out += RadioCell(rat = Rat.NR, role = CellRole.SECONDARY, arfcn = other.toInt(), band = soleNrBand(other))
         }
     }
