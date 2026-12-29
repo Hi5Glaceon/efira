@@ -157,6 +157,7 @@ class OwnServersTest {
         // As many bytes are back as were sent, but not of every datagram.
         val doubled = echo(200, seconds = 1, bitrate = 160_000, size = 200, twice = true)
         assertEquals(doubled.sent, doubled.received)
+        assertEquals(doubled.sentBytes, doubled.echoBytes)
     }
 
     @Test

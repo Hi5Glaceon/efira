@@ -59,8 +59,8 @@ class EchoTest(
     suspend fun run(onTick: (Double, Float, Double?) -> Unit): EchoResult = withContext(Dispatchers.IO) {
         val addresses = resolve(host).ifEmpty { throw IOException("cannot resolve $host") }
         val sentBytes = AtomicLong()
+        /** What came back, a datagram's second echo not counted (UDP), and how many of them an echo came back of. */
         val echoBytes = AtomicLong()
-        /** The datagrams an echo came back of, one that came twice counted once (UDP). */
         val answered = AtomicLong()
         val stop = AtomicBoolean(false)
         val rtts = java.util.Collections.synchronizedList(ArrayList<Double>())
@@ -92,7 +92,6 @@ class EchoTest(
                             break
                         }
                         val now = System.nanoTime()
-                        echoBytes.addAndGet(packet.length.toLong())
                         moved?.addAndGet(packet.length.toLong())
                         if (packet.length < HEAD) continue
                         val head = ByteBuffer.wrap(packet.data, 0, packet.length)
@@ -101,6 +100,7 @@ class EchoTest(
                         synchronized(seen) {
                             if (number < 0 || seen[number]) return@synchronized
                             seen.set(number)
+                            echoBytes.addAndGet(packet.length.toLong())
                             answered.incrementAndGet()
                             val ms = (now - head.getLong(8)) / 1e6
                             rtts += ms
