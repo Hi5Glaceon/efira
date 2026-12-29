@@ -312,7 +312,8 @@ class Iperf3(
         put("parallel", streams)
         if (reverse) put("reverse", true)
         put("len", block)
-        if (rate > 0) put("bandwidth", rate)
+        // Each stream's, as iperf3 has it.
+        if (rate > 0) put("bandwidth", rate / streams)
         put("pacing_timer", 1000)
         put("client_version", CLIENT_VERSION)
     }

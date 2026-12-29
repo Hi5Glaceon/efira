@@ -25,16 +25,16 @@ import kotlin.math.abs
 class OwnServersTest {
     private val here = InetAddress.getByName("127.0.0.1")
 
-    /** An iPerf3 server for [streams] upload streams over TCP that answers with [results]. */
-    private fun iperf3(results: String, streams: Int = 1): Iperf3Result = ServerSocket(0, 5, here).use { server ->
+    /** An iPerf3 server for [streams] upload streams over TCP that answers with [results]; [asked] gets the test's parameters. */
+    private fun iperf3(results: String, streams: Int = 1, asked: (String) -> Unit = {}): Iperf3Result = ServerSocket(0, 5, here).use { server ->
         thread(isDaemon = true) {
             val control = server.accept()
             val input = DataInputStream(control.getInputStream())
             val output = control.getOutputStream()
-            fun skipJson() = input.readFully(ByteArray(input.readInt()))
+            fun json() = String(ByteArray(input.readInt()).also(input::readFully))
             input.readFully(ByteArray(37))
             output.write(9)
-            skipJson()
+            asked(json())
             output.write(10)
             repeat(streams) {
                 val data = server.accept()
@@ -44,7 +44,7 @@ class OwnServersTest {
             output.write(2)
             input.readByte()
             output.write(13)
-            skipJson()
+            json()
             val bytes = results.toByteArray()
             output.write(ByteBuffer.allocate(4).putInt(bytes.size).array() + bytes)
             output.write(14)
@@ -63,7 +63,10 @@ class OwnServersTest {
         assertTrue(iperf3("""{"streams":[{"id":1}]}""").bytes > 500_000)
         // Of one stream of two: not what arrived of both.
         assertTrue(iperf3("""{"streams":[{"id":1,"bytes":250000}]}""", streams = 2).bytes > 500_000)
-        assertEquals(500_000L, iperf3("""{"streams":[{"id":1,"bytes":250000},{"id":3,"bytes":250000}]}""", streams = 2).bytes)
+        var asked = ""
+        assertEquals(500_000L, iperf3("""{"streams":[{"id":1,"bytes":250000},{"id":3,"bytes":250000}]}""", streams = 2) { asked = it }.bytes)
+        // The rate is of both together, and a server that sends is told each one's.
+        assertTrue(asked, "\"bandwidth\":4000000" in asked)
         fun received(json: String) = Iperf3.receivedBytes(Json.parseToJsonElement(json).jsonObject)
         assertEquals(7L, received("""{"streams":[{"bytes":3},{"bytes":4}]}"""))
         assertNull(received("""{"streams":[{"bytes":3},{"id":3}]}"""))
