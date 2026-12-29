@@ -49,4 +49,22 @@ class TrackTest {
         }
         assertNull(seen.get()?.toString(), seen.get())
     }
+
+    /** One that is told late goes in before the last: the last stays the last all along. */
+    @Test
+    fun anInsertNeverHidesTheLast() {
+        val over = System.nanoTime() + 1_000_000_000L
+        val hidden = AtomicReference<Long?>()
+        while (System.nanoTime() < over && hidden.get() == null) {
+            val track = Track<Long> { it }
+            track.add(0)
+            track.add(1_000_000)
+            val done = AtomicBoolean()
+            val reader = thread { while (!done.get()) track.last(2_000_000).let { if (it != 1_000_000L) hidden.set(it) } }
+            for (at in 1L until 2_000L) track.insert(at)
+            done.set(true)
+            reader.join()
+        }
+        assertNull(hidden.get())
+    }
 }
