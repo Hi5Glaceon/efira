@@ -1,0 +1,152 @@
+package com.efira.app.speedtest
+
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.DataInputStream
+import java.io.IOException
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.nio.ByteBuffer
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
+import kotlin.concurrent.thread
+import kotlin.math.abs
+
+/** The iPerf and echo clients against servers of the test's own on this computer that answer late, in part or with 0. */
+class OwnServersTest {
+    private val here = InetAddress.getByName("127.0.0.1")
+
+    /** An iPerf3 server for one upload stream over TCP that answers with [results]. */
+    private fun iperf3(results: String): Iperf3Result = ServerSocket(0, 5, here).use { server ->
+        thread(isDaemon = true) {
+            val control = server.accept()
+            val input = DataInputStream(control.getInputStream())
+            val output = control.getOutputStream()
+            fun skipJson() = input.readFully(ByteArray(input.readInt()))
+            input.readFully(ByteArray(37))
+            output.write(9)
+            skipJson()
+            output.write(10)
+            val data = server.accept()
+            thread(isDaemon = true) { data.getInputStream().readBytes() }
+            output.write(1)
+            output.write(2)
+            input.readByte()
+            output.write(13)
+            skipJson()
+            val bytes = results.toByteArray()
+            output.write(ByteBuffer.allocate(4).putInt(bytes.size).array() + bytes)
+            output.write(14)
+            input.readByte()
+        }
+        runBlocking { Iperf3(SocketFactory.getDefault(), { listOf(here) }, "here", server.localPort, 1, 1, reverse = false, bitrate = 8_000_000).run { _, _ -> } }
+    }
+
+    @Test
+    fun anUploadIsWhatTheServerSaysArrived() {
+        val nothing = iperf3("""{"streams":[{"id":1,"bytes":0}]}""")
+        assertEquals(0L, nothing.bytes)
+        assertEquals(0.0, nothing.bitsPerSecond, 0.0)
+        assertEquals(250_000L, iperf3("""{"streams":[{"id":1,"bytes":250000}]}""").bytes)
+        // It does not say: what was sent.
+        assertTrue(iperf3("""{"streams":[{"id":1}]}""").bytes > 500_000)
+        fun received(json: String) = Iperf3.receivedBytes(Json.parseToJsonElement(json).jsonObject)
+        assertEquals(7L, received("""{"streams":[{"bytes":3},{"bytes":4}]}"""))
+        assertNull(received("""{"streams":[{"bytes":3},{"id":3}]}"""))
+        assertNull(received("""{"streams":[]}"""))
+        assertNull(received("""{}"""))
+    }
+
+    /** An iPerf 2 server over UDP that reports on [reported] of the streams. */
+    @Test
+    fun anIperf2StreamWithoutAReportCountsWithWhatItSent() = DatagramSocket(0, here).use { server ->
+        val arrived = ConcurrentHashMap<Int, LongArray>()
+        val answered = ConcurrentHashMap.newKeySet<Int>()
+        val sizes = ConcurrentHashMap.newKeySet<Int>()
+        thread(isDaemon = true) {
+            val packet = DatagramPacket(ByteArray(2_000), 2_000)
+            try {
+                while (true) {
+                    packet.length = 2_000
+                    server.receive(packet)
+                    sizes += packet.length
+                    val head = ByteBuffer.wrap(packet.data)
+                    val stream = arrived.getOrPut(packet.port) { LongArray(2) }
+                    if (head.getInt(0) >= 0) {
+                        stream[0] += packet.length.toLong()
+                        stream[1]++
+                    } else if (packet.port in answered || answered.size < 1) {
+                        answered += packet.port
+                        // Flags, then bytes, seconds, datagrams at their places.
+                        val report = ByteBuffer.allocate(128).putInt(16, Int.MIN_VALUE).putInt(24, stream[0].toInt()).putInt(28, 1).putInt(44, stream[1].toInt())
+                        server.send(DatagramPacket(report.array(), 128, packet.address, packet.port))
+                    }
+                }
+            } catch (_: IOException) {
+                // Closed at the end.
+            }
+        }
+        val result = runBlocking {
+            Iperf2(SocketFactory.getDefault(), { listOf(here) }, "here", server.localPort, 1, 3, udp = true, bitrate = 480_000, length = 16).run { _, _ -> }
+        }
+        val whole = arrived.values.sumOf { it[0] }
+        assertEquals(3, arrived.size)
+        assertEquals(1, answered.size)
+        assertEquals(whole, result.bytes)
+        assertEquals(arrived.getValue(answered.first())[1], result.packets)
+        // The two headers alone are longer than 16 bytes.
+        assertEquals(setOf(Iperf2.MIN_UDP_LENGTH), sizes.toSet())
+        assertEquals(Iperf2.MIN_UDP_LENGTH, ScriptStep(StepKind.IPERF, version = 2, udp = true, size = 16).sane().size)
+        assertEquals(16, ScriptStep(StepKind.IPERF, version = 3, udp = true, size = 16).sane().size)
+    }
+
+    /** An echo server that answers each datagram [ms] later. */
+    private fun echo(ms: Long, seconds: Int, bitrate: Long, size: Int): EchoResult = DatagramSocket(0, here).use { server ->
+        val later = Executors.newSingleThreadScheduledExecutor()
+        thread(isDaemon = true) {
+            try {
+                while (true) {
+                    val packet = DatagramPacket(ByteArray(2_000), 2_000)
+                    server.receive(packet)
+                    later.schedule({ runCatching { server.send(packet) } }, ms, TimeUnit.MILLISECONDS)
+                }
+            } catch (_: IOException) {
+                // Closed at the end.
+            }
+        }
+        runBlocking { EchoTest(SocketFactory.getDefault(), { listOf(here) }, "here", server.localPort, true, bitrate, seconds, size).run { _, _, _ -> } }.also { later.shutdownNow() }
+    }
+
+    @Test
+    fun echoesStillOnTheWayAreWaitedFor() {
+        // None is back when the sending ends.
+        val slow = echo(1_200, seconds = 1, bitrate = 100_000, size = 200)
+        assertEquals(slow.sent, slow.received)
+        assertTrue(slow.rttMs!! >= 1_200)
+        // Half a second between two of them, longer than one look for more.
+        val rare = echo(900, seconds = 2, bitrate = 8_000, size = 500)
+        assertEquals(rare.sent, rare.received)
+    }
+
+    @Test
+    fun sendTimesComeFromOneClock() {
+        val clock = Iperf3.SendClock()
+        assertTrue(abs(clock.micros() / 1000 - System.currentTimeMillis()) < 50)
+        repeat(200) {
+            val before = System.nanoTime()
+            val first = clock.micros()
+            Thread.sleep(1)
+            val second = clock.micros()
+            assertTrue(second - first in 1_000..(System.nanoTime() - before) / 1000 + 1)
+        }
+    }
+}

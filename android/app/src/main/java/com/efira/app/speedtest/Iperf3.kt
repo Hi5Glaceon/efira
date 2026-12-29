@@ -155,7 +155,8 @@ class Iperf3(
         if (started == 0L) throw IOException("the iPerf3 test did not start")
         val durationMs = (ended - started) / 1_000_000
         val serverBytes = server?.let(::receivedBytes)
-        val bytes = if (!reverse && serverBytes != null && serverBytes > 0) serverBytes else counted.get()
+        // 0 is an answer too: nothing got through.
+        val bytes = if (!reverse && serverBytes != null) serverBytes else counted.get()
         val bps = if (durationMs > 0) bytes * 8_000.0 / durationMs else 0.0
         if (!udp) return@withContext Iperf3Result(bps, bytes, durationMs)
         if (reverse) {
@@ -257,13 +258,13 @@ class Iperf3(
                 val header = ByteBuffer.wrap(payload)
                 val packet = DatagramPacket(payload, block)
                 val pace = Pace(rate)
+                val clock = SendClock()
                 var number = 0L
                 while (!stop.get() && measuring.get()) {
                     if (pace.next(block, block) < block) continue
-                    val now = System.currentTimeMillis()
-                    val micros = (System.nanoTime() / 1000) % 1000
-                    header.putInt(0, (now / 1000).toInt())
-                    header.putInt(4, ((now % 1000) * 1000 + micros).toInt())
+                    val now = clock.micros()
+                    header.putInt(0, (now / 1_000_000).toInt())
+                    header.putInt(4, (now % 1_000_000).toInt())
                     header.putInt(8, (++number).toInt())
                     try {
                         socket.send(packet)
@@ -386,6 +387,16 @@ class Iperf3(
         }
     }
 
+    /**
+     * Send times for a stream's datagrams, µs since 1970: the wall clock's at the start, then the monotonic clock's steps.
+     * The receiver works the jitter out of their differences, so they come from one clock alone.
+     */
+    internal class SendClock {
+        private val ahead = System.currentTimeMillis() * 1000 - System.nanoTime() / 1000
+
+        fun micros(): Long = ahead + System.nanoTime() / 1000
+    }
+
     /** Limits sending to [rate] bit/s (0: no limit), in pacing-timer steps. */
     private class Pace(private val rate: Long) {
         private val start = System.nanoTime()
@@ -458,9 +469,11 @@ class Iperf3(
         /** iperf3 numbers streams 1, 3, 4, 5…; the server matches each stream's results by that number. */
         internal fun streamId(index: Int): Int = if (index == 0) 1 else index + 2
 
-        /** Bytes the server reports receiving, all streams together (null if not reported). */
-        internal fun receivedBytes(json: JsonObject): Long? =
-            runCatching { json["streams"]?.jsonArray?.sumOf { it.jsonObject["bytes"]?.jsonPrimitive?.longOrNull ?: 0L } }.getOrNull()
+        /** Bytes the server reports receiving, all streams together (null if not reported for each). */
+        internal fun receivedBytes(json: JsonObject): Long? = runCatching {
+            val streams = json["streams"]?.jsonArray?.takeIf { it.isNotEmpty() } ?: return null
+            streams.sumOf { it.jsonObject["bytes"]?.jsonPrimitive?.longOrNull ?: return null }
+        }.getOrNull()
 
         /** A UDP receiver's stats from its results: mean jitter of the streams, losses and datagrams. */
         internal fun udpStats(json: JsonObject): UdpStats? = runCatching {

@@ -21,7 +21,8 @@ import javax.net.SocketFactory
  * An iPerf 2 client, send only (as iperf 2.0.12, which lacks `--reverse`): `iperf -c host -p port -t seconds
  * -P streams [-u] [-b bitrate] [-l length]`. iPerf 2 has no control connection. Over TCP the phone's own byte count is
  * the result (iperf's client reports the same). Over UDP it sends numbered datagrams, ends with a negative number, and
- * the server's report (bytes received, jitter, losses) is the result.
+ * the server's report (bytes received, jitter, losses) is the result; a stream whose report is lost counts with what it
+ * sent.
  */
 class Iperf2(
     private val sockets: SocketFactory,
@@ -37,7 +38,7 @@ class Iperf2(
     private val bindUdp: (DatagramSocket) -> Unit = {},
 ) {
     private val rate = if (udp && bitrate <= 0) Iperf3.DEFAULT_UDP_BITRATE else bitrate
-    private val block = if (udp) length.coerceIn(UDP_HEAD + CLIENT_HEAD, Iperf3.MAX_UDP_LENGTH) else TCP_BLOCK
+    private val block = if (udp) length.coerceIn(MIN_UDP_LENGTH, Iperf3.MAX_UDP_LENGTH) else TCP_BLOCK
 
     suspend fun run(onTick: (Double, Float) -> Unit): Iperf3Result = withContext(Dispatchers.IO) {
         val addresses = resolve(host).ifEmpty { throw IOException("cannot resolve $host") }
@@ -46,7 +47,7 @@ class Iperf2(
         val stop = AtomicBoolean(false)
         val tcp = ArrayList<Socket>()
         val datagrams = ArrayList<DatagramSocket>()
-        val reports = java.util.Collections.synchronizedList(ArrayList<Report>())
+        val sending = ArrayList<Sending>()
         val workers = ArrayList<Thread>()
         val perStream = if (rate > 0) rate / streams else 0L
         try {
@@ -71,7 +72,10 @@ class Iperf2(
             val started = System.nanoTime()
             val end = started + seconds * 1_000_000_000L
             for (socket in tcp) workers += Thread { sendTcp(socket, counted, stop, perStream, end) }.apply { isDaemon = true; start() }
-            for (socket in datagrams) workers += Thread { sendUdp(socket, counted, stop, perStream, end)?.let(reports::add) }.apply { isDaemon = true; start() }
+            for (socket in datagrams) {
+                val stream = Sending().also(sending::add)
+                workers += Thread { sendUdp(socket, stream, counted, stop, perStream, end) }.apply { isDaemon = true; start() }
+            }
             val points = ArrayDeque<Pair<Long, Long>>()
             while (System.nanoTime() < end) {
                 currentCoroutineContext().ensureActive()
@@ -87,8 +91,9 @@ class Iperf2(
             for (worker in workers) worker.join(if (udp) FIN_WAIT_MS else 2000)
             val durationMs = (ended - started) / 1_000_000
             val sent = counted.get()
-            if (udp && reports.isNotEmpty()) {
-                val bytes = reports.sumOf { it.bytes }
+            val reports = sending.mapNotNull { it.report }
+            if (reports.isNotEmpty()) {
+                val bytes = sending.sumOf { it.report?.bytes ?: it.bytes }
                 val serverMs = reports.maxOf { it.seconds } * 1000
                 val ms = if (serverMs > 0) serverMs else durationMs.toDouble()
                 Iperf3Result(
@@ -140,20 +145,27 @@ class Iperf2(
         }
     }
 
-    /** Sends until [end], then repeats the FIN until the server's report arrives (null if none does). */
-    private fun sendUdp(socket: DatagramSocket, counted: AtomicLong, stop: AtomicBoolean, rate: Long, end: Long): Report? {
+    /** A UDP stream: the bytes it sent, and the server's report on it (null while there is none). */
+    private class Sending {
+        @Volatile var bytes = 0L
+        @Volatile var report: Report? = null
+    }
+
+    /** Sends until [end], then repeats the FIN until the server's report arrives (none may). */
+    private fun sendUdp(socket: DatagramSocket, stream: Sending, counted: AtomicLong, stop: AtomicBoolean, rate: Long, end: Long) {
         val payload = pattern(block)
         payload.fill(0, 0, UDP_HEAD + CLIENT_HEAD)
         val head = ByteBuffer.wrap(payload)
         val packet = DatagramPacket(payload, block)
         val start = System.nanoTime()
+        val clock = Iperf3.SendClock()
         var sent = 0L
         var number = 0
         fun stamp(id: Int) {
-            val now = System.currentTimeMillis()
+            val now = clock.micros()
             head.putInt(0, id)
-            head.putInt(4, (now / 1000).toInt())
-            head.putInt(8, ((now % 1000) * 1000).toInt())
+            head.putInt(4, (now / 1_000_000).toInt())
+            head.putInt(8, (now % 1_000_000).toInt())
         }
         try {
             while (!stop.get() && System.nanoTime() < end) {
@@ -166,9 +178,10 @@ class Iperf2(
                 try {
                     socket.send(packet)
                 } catch (e: IOException) {
-                    if (stop.get()) return null
+                    if (stop.get()) return
                 }
                 sent += block
+                stream.bytes = sent
                 counted.addAndGet(block.toLong())
                 moved?.addAndGet(block.toLong())
             }
@@ -179,7 +192,8 @@ class Iperf2(
                 socket.send(packet)
                 try {
                     socket.receive(answer)
-                    return report(answer.data, answer.length)
+                    stream.report = report(answer.data, answer.length)
+                    return
                 } catch (_: SocketTimeoutException) {
                     // No report yet: resend the FIN.
                 }
@@ -187,7 +201,6 @@ class Iperf2(
         } catch (_: IOException) {
             // Closed at the end.
         }
-        return null
     }
 
     internal class Report(val bytes: Long, val seconds: Double, val lost: Long, val outOfOrder: Long, val datagrams: Long, val jitterMs: Double)
@@ -201,6 +214,8 @@ class Iperf2(
         private const val UDP_HEAD = 16
         /** flags, threads, port, buffer length, window/bandwidth, amount. */
         private const val CLIENT_HEAD = 24
+        /** Both headers go in every datagram. */
+        const val MIN_UDP_LENGTH = UDP_HEAD + CLIENT_HEAD
         private const val CONNECT_TIMEOUT_MS = 8_000
         private const val TICK_MS = 200L
         private const val FIN_STEP_MS = 250
