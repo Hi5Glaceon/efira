@@ -70,5 +70,26 @@ object NodeSplit {
         return after + after.values.filter { it.homeKey in gone && it.nodeKey == homes[it.homeKey] }.associate { it.key to it.inPart(0).let { cell -> if (cell.site == nameOf(it)) cell.called(null) else cell } }
     }
 
+    /**
+     * [cells] with a part of its own for each of two masts of one number that once got the same (see [next]). Only where
+     * both stand at places of their own for certain and are not joined: otherwise nothing tells that they are two.
+     */
+    fun apart(cells: List<CollectedCell>): List<CollectedCell> {
+        val joined = cells.mapNotNullTo(HashSet()) { it.joined }
+        val last = HashMap<NodeKey, Int>()
+        for (cell in cells) if (cell.split > 0) last.merge(cell.nodeKey.copy(part = 0), cell.split, ::maxOf)
+        val anew = HashMap<CellKey, CollectedCell>()
+        for ((node, part) in cells.filter { it.split > 0 }.groupBy { it.nodeKey }) {
+            val masts = part.groupBy { it.homeKey.part }.toSortedMap().values
+            if (masts.size < 2 || node.text in joined || part.any { !it.exact || it.joined != null }) continue
+            if (masts.any { mast -> mast.distinctBy { it.lat to it.lon }.size > 1 } || masts.distinctBy { it[0].lat to it[0].lon }.size < masts.size) continue
+            for (mast in masts.drop(1)) {
+                val own = last.merge(node.copy(part = 0), 1, Int::plus)!!
+                for (cell in mast) anew[cell.key] = cell.inPart(own).let { if (cell.site == nameOf(cell)) it.called(null) else it }
+            }
+        }
+        return if (anew.isEmpty()) cells else cells.map { anew[it.key] ?: it }
+    }
+
     private fun nameOf(cell: CollectedCell) = CollectedCell.nameOf(cell.nodeKey)
 }
