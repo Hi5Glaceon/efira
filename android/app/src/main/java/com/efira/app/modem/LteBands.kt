@@ -74,7 +74,6 @@ fun ResolvedSim.withLteBands(frame: NrFrame?): ResolvedSim {
 /** LTE bands without an uplink (36.101 Table 5.5-1: supplemental downlink, LTE-U). */
 private val DOWNLINK_ONLY = setOf(29, 32, 67, 69, 75, 76, 252, 255)
 
-/** Whether this is the serving or aggregated LTE cell on [earfcn] with [pci]. */
 /**
  * The transmission mode RRC last set each LTE SCell ([NrFrame.lteModes] of [frame]), where this reading does not name it.
  * Before [withHeld]: one the modem named earlier may be from before RRC changed it (mode 4, then 9 in a message of its own).
@@ -89,5 +88,6 @@ fun ResolvedSim.withLteModes(frame: NrFrame?): ResolvedSim {
     return ResolvedSim(sim.copy(diag = diag.copy(carriers = carriers)), operator, primary, secondary, neighbours)
 }
 
+/** Whether this is the serving or aggregated LTE cell on [earfcn] with [pci]. */
 private fun RadioCell.isCell(earfcn: Long, pci: Int): Boolean =
     rat == Rat.LTE && role != CellRole.NEIGHBOUR && arfcn?.toLong() == earfcn && this.pci == pci
