@@ -12,13 +12,18 @@ object NodeSplit {
     /** The cells of the node [home], whatever part of it they are. */
     private fun ofNode(cells: Collection<CollectedCell>, home: NodeKey) = cells.filter { it.homeKey == home }
 
-    private fun next(cells: Collection<CollectedCell>): Int = maxOf(FIRST - 1, cells.maxOfOrNull { it.split } ?: 0) + 1
+    /**
+     * A part no other cell of [home]'s number has. Counted over all masts the network has given that number ([NodeParts]):
+     * a part by hand stands in the key instead of theirs, so two of them must not get the same.
+     */
+    private fun next(cells: Collection<CollectedCell>, home: NodeKey): Int =
+        maxOf(FIRST - 1, cells.filter { it.homeKey.copy(part = 0) == home.copy(part = 0) }.maxOfOrNull { it.split } ?: 0) + 1
 
     /**
      * The part that [met], a cell that was not collected yet, is of: 0 while its node is whole. Of a split one nobody knows
      * where it stands, so it is a part of its own; an equal PCI is often another sector's.
      */
-    fun partOf(met: CollectedCell, collected: Collection<CollectedCell>): Int = ofNode(collected, met.homeKey).let { node -> if (node.any { it.split > 0 }) next(node) else 0 }
+    fun partOf(met: CollectedCell, collected: Collection<CollectedCell>): Int = if (ofNode(collected, met.homeKey).any { it.split > 0 }) next(collected, met.homeKey) else 0
 
     /** What the split off cells [keys] are called until the person names them. */
     fun nameOf(collected: Map<CellKey, CollectedCell>, keys: Set<CellKey>): String =
@@ -29,7 +34,7 @@ object NodeSplit {
         val moved = keys.mapNotNull(collected::get).groupBy { it.nodeKey }.flatMap { (node, cells) ->
             // All there is of a node goes as it is, with its name.
             if (collected.values.none { it.nodeKey == node && it.key !in keys }) cells
-            else next(ofNode(collected.values, cells[0].homeKey)).let { part -> cells.map { it.inPart(part).called(null) } }
+            else next(collected.values, cells[0].homeKey).let { part -> cells.map { it.inPart(part).called(null) } }
         }
         val joined = moved.map { it.nodeKey }.distinct().takeIf { it.size > 1 }?.first()?.text
         val after = collected + moved.associate { it.key to it.placedAt(lat, lon, 0, joined) }
