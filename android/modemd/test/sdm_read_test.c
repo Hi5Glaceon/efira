@@ -62,6 +62,12 @@ int main(void) {
     /* The damage and all behind it within one read. */
     check(10, 200000, 10, 4000);
     check(5000, 100000, 3, 100);
+    /* From the first byte on. */
+    check(0, 65535, 10, 100);
+    check(0, 65536, 10, 100);
+    check(0, 70000, 1, 100);
+    check(0, 262157, 10, 100);
+    check(0, 3000000, 50000, 100);
     printf(failures ? "%d failed\n" : "all ok\n", failures);
     return failures != 0;
 }

@@ -414,6 +414,8 @@ internal object SbuffMessages {
             // Ended while it is read from, the stream may fail or just end: which it was is said by [late].
             val out = runCatching { process.inputStream.bufferedReader().useLines { of(it, number) } }.onFailure { process.destroy() }
             process.waitFor()
+            // It says so before it goes.
+            watch.join()
             if (late.get()) throw IOException("the log file was not read in time")
             val messages = out.getOrThrow()
             if (process.exitValue() != 0) throw IOException("the log file could not be read (${process.exitValue()})")

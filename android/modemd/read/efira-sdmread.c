@@ -163,6 +163,22 @@ static long sdm_start(const uint8_t *b, long n) {
     return -1;
 }
 
+/* Moves [pos] on to the next record found in [buf, buf + have); 0 when there is none yet. What was looked through is
+ * skipped even so, once enough is here to be sure, or there is no [more]: waiting for more instead fills the buffer, and the
+ * rest of the file is then never read. */
+static int sdm_step(const uint8_t *buf, size_t have, size_t *pos, int more) {
+    while (*pos < have) {
+        size_t left = have - *pos;
+        long s = sdm_start(buf + *pos, (long)left);
+        if (s < 0 && more && left < SDM_SURE) return 0;
+        size_t skip = s >= 0 ? (size_t)s : left > SDM_LOOK + 4 ? SDM_LOOK : left;
+        bad += (long)skip;
+        *pos += skip;
+        if (s >= 0) return 1;
+    }
+    return 0;
+}
+
 static int read_parts(on_frame each) {
     static uint8_t buf[1 << 21];
     long long base = 0;
@@ -171,36 +187,22 @@ static int read_parts(on_frame each) {
         if (!in) { fprintf(stderr, "cannot read %s\n", parts[k].path); return -1; }
         size_t have = 0, pos = 0;
         long long consumed = 0;   /* bytes of the file before buf[0] */
-        int started = !parts[k].sdm;
+        int in_step = !parts[k].sdm;
         for (;;) {
             size_t got = fread(buf + have, 1, sizeof buf - have, in);
             have += got;
             done_bytes += (long long)got;
             pos = 0;
-            if (!started) {
-                long s = sdm_start(buf, (long)have);
-                if (s < 0 && got > 0 && have < sizeof buf) continue;
-                if (s < 0) { bad += (long)have; pos = have; } else { bad += s; pos = (size_t)s; started = 1; }
-            }
-            while (started && pos < have) {
+            if (!in_step) in_step = sdm_step(buf, have, &pos, got > 0);
+            while (in_step && pos < have) {
                 if (parts[k].sdm) {
                     if (have - pos < 2) break;
                     int len = buf[pos] | buf[pos + 1] << 8;
                     if (len < 17 || (have - pos >= 4 && (buf[pos + 2] | buf[pos + 3] << 8) != 0x7f39)) {
                         /* lost step: look for the next record */
-                        long s = sdm_start(buf + pos + 1, (long)(have - pos - 1));
-                        if (s < 0) {
-                            /* None so near: go on behind what was looked through, once enough is here to be sure. Waiting for
-                             * more instead fills the buffer, and the rest of the file is then never read. */
-                            size_t left = have - pos;
-                            if (got > 0 && left < SDM_SURE) break;
-                            size_t skip = left > SDM_LOOK + 4 ? SDM_LOOK : left;
-                            bad += (long)skip;
-                            pos += skip;
-                            continue;
-                        }
-                        bad += s + 1;
-                        pos += (size_t)s + 1;
+                        pos++;
+                        bad++;
+                        in_step = sdm_step(buf, have, &pos, got > 0);
                         continue;
                     }
                     if (have - pos < (size_t)len + 2) break;
