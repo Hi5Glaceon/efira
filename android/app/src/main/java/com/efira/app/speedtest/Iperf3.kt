@@ -7,6 +7,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -154,8 +155,9 @@ class Iperf3(
         }
         if (started == 0L) throw IOException("the iPerf3 test did not start")
         val durationMs = (ended - started) / 1_000_000
-        val serverBytes = server?.let(::receivedBytes)
-        // 0 is an answer too: nothing got through.
+        // Its answer counts if it is of every stream. 0 is one too: nothing got through.
+        val told = server?.takeIf { (it["streams"] as? JsonArray)?.size == streams }
+        val serverBytes = told?.let(::receivedBytes)
         val bytes = if (!reverse && serverBytes != null) serverBytes else counted.get()
         val bps = if (durationMs > 0) bytes * 8_000.0 / durationMs else 0.0
         if (!udp) return@withContext Iperf3Result(bps, bytes, durationMs)
@@ -169,7 +171,7 @@ class Iperf3(
             )
         } else {
             // Upload: the server's results.
-            val udpStats = server?.let(::udpStats)
+            val udpStats = told?.let(::udpStats)
             Iperf3Result(bps, bytes, durationMs, udpStats?.jitterMs, udpStats?.lost, udpStats?.packets, udpStats?.outOfOrder)
         }
     }

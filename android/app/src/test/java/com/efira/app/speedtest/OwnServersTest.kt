@@ -25,8 +25,8 @@ import kotlin.math.abs
 class OwnServersTest {
     private val here = InetAddress.getByName("127.0.0.1")
 
-    /** An iPerf3 server for one upload stream over TCP that answers with [results]. */
-    private fun iperf3(results: String): Iperf3Result = ServerSocket(0, 5, here).use { server ->
+    /** An iPerf3 server for [streams] upload streams over TCP that answers with [results]. */
+    private fun iperf3(results: String, streams: Int = 1): Iperf3Result = ServerSocket(0, 5, here).use { server ->
         thread(isDaemon = true) {
             val control = server.accept()
             val input = DataInputStream(control.getInputStream())
@@ -36,8 +36,10 @@ class OwnServersTest {
             output.write(9)
             skipJson()
             output.write(10)
-            val data = server.accept()
-            thread(isDaemon = true) { data.getInputStream().readBytes() }
+            repeat(streams) {
+                val data = server.accept()
+                thread(isDaemon = true) { data.getInputStream().readBytes() }
+            }
             output.write(1)
             output.write(2)
             input.readByte()
@@ -48,7 +50,7 @@ class OwnServersTest {
             output.write(14)
             input.readByte()
         }
-        runBlocking { Iperf3(SocketFactory.getDefault(), { listOf(here) }, "here", server.localPort, 1, 1, reverse = false, bitrate = 8_000_000).run { _, _ -> } }
+        runBlocking { Iperf3(SocketFactory.getDefault(), { listOf(here) }, "here", server.localPort, 1, streams, reverse = false, bitrate = 8_000_000).run { _, _ -> } }
     }
 
     @Test
@@ -59,6 +61,9 @@ class OwnServersTest {
         assertEquals(250_000L, iperf3("""{"streams":[{"id":1,"bytes":250000}]}""").bytes)
         // It does not say: what was sent.
         assertTrue(iperf3("""{"streams":[{"id":1}]}""").bytes > 500_000)
+        // Of one stream of two: not what arrived of both.
+        assertTrue(iperf3("""{"streams":[{"id":1,"bytes":250000}]}""", streams = 2).bytes > 500_000)
+        assertEquals(500_000L, iperf3("""{"streams":[{"id":1,"bytes":250000},{"id":3,"bytes":250000}]}""", streams = 2).bytes)
         fun received(json: String) = Iperf3.receivedBytes(Json.parseToJsonElement(json).jsonObject)
         assertEquals(7L, received("""{"streams":[{"bytes":3},{"bytes":4}]}"""))
         assertNull(received("""{"streams":[{"bytes":3},{"id":3}]}"""))
@@ -66,9 +71,8 @@ class OwnServersTest {
         assertNull(received("""{}"""))
     }
 
-    /** An iPerf 2 server over UDP that reports on [reported] of the streams. */
-    @Test
-    fun anIperf2StreamWithoutAReportCountsWithWhatItSent() = DatagramSocket(0, here).use { server ->
+    /** The result against an iPerf 2 server over UDP that says half of each of [reported] streams arrived, and what did arrive. */
+    private fun iperf2(reported: Int): Pair<Iperf3Result, Collection<LongArray>> = DatagramSocket(0, here).use { server ->
         val arrived = ConcurrentHashMap<Int, LongArray>()
         val answered = ConcurrentHashMap.newKeySet<Int>()
         val sizes = ConcurrentHashMap.newKeySet<Int>()
@@ -84,10 +88,10 @@ class OwnServersTest {
                     if (head.getInt(0) >= 0) {
                         stream[0] += packet.length.toLong()
                         stream[1]++
-                    } else if (packet.port in answered || answered.size < 1) {
+                    } else if (packet.port in answered || answered.size < reported) {
                         answered += packet.port
                         // Flags, then bytes, seconds, datagrams at their places.
-                        val report = ByteBuffer.allocate(128).putInt(16, Int.MIN_VALUE).putInt(24, stream[0].toInt()).putInt(28, 1).putInt(44, stream[1].toInt())
+                        val report = ByteBuffer.allocate(128).putInt(16, Int.MIN_VALUE).putInt(24, stream[0].toInt() / 2).putInt(28, 1).putInt(44, stream[1].toInt())
                         server.send(DatagramPacket(report.array(), 128, packet.address, packet.port))
                     }
                 }
@@ -98,26 +102,38 @@ class OwnServersTest {
         val result = runBlocking {
             Iperf2(SocketFactory.getDefault(), { listOf(here) }, "here", server.localPort, 1, 3, udp = true, bitrate = 480_000, length = 16).run { _, _ -> }
         }
-        val whole = arrived.values.sumOf { it[0] }
         assertEquals(3, arrived.size)
-        assertEquals(1, answered.size)
-        assertEquals(whole, result.bytes)
-        assertEquals(arrived.getValue(answered.first())[1], result.packets)
+        assertEquals(reported, answered.size)
         // The two headers alone are longer than 16 bytes.
         assertEquals(setOf(Iperf2.MIN_UDP_LENGTH), sizes.toSet())
+        result to arrived.values
+    }
+
+    @Test
+    fun anIperf2ServersReportsCountOnceTheyAreOfEveryStream() {
+        val (whole, arrived) = iperf2(reported = 3)
+        assertEquals(arrived.sumOf { it[0] / 2 }, whole.bytes)
+        assertEquals(arrived.sumOf { it[1] }, whole.packets)
+        // Else it is what was sent, and nothing is said of losses.
+        for (reported in listOf(0, 2)) {
+            val (part, came) = iperf2(reported)
+            assertEquals(came.sumOf { it[0] }, part.bytes)
+            assertNull(part.packets)
+        }
         assertEquals(Iperf2.MIN_UDP_LENGTH, ScriptStep(StepKind.IPERF, version = 2, udp = true, size = 16).sane().size)
         assertEquals(16, ScriptStep(StepKind.IPERF, version = 3, udp = true, size = 16).sane().size)
     }
 
-    /** An echo server that answers each datagram [ms] later. */
-    private fun echo(ms: Long, seconds: Int, bitrate: Long, size: Int): EchoResult = DatagramSocket(0, here).use { server ->
+    /** An echo server that answers each datagram [ms] later, and with [twice] every second one at once two times. */
+    private fun echo(ms: Long, seconds: Int, bitrate: Long, size: Int, twice: Boolean = false): EchoResult = DatagramSocket(0, here).use { server ->
         val later = Executors.newSingleThreadScheduledExecutor()
         thread(isDaemon = true) {
             try {
                 while (true) {
                     val packet = DatagramPacket(ByteArray(2_000), 2_000)
                     server.receive(packet)
-                    later.schedule({ runCatching { server.send(packet) } }, ms, TimeUnit.MILLISECONDS)
+                    if (twice && ByteBuffer.wrap(packet.data).getInt(4) % 2 == 0) repeat(2) { server.send(packet) }
+                    else later.schedule({ runCatching { server.send(packet) } }, ms, TimeUnit.MILLISECONDS)
                 }
             } catch (_: IOException) {
                 // Closed at the end.
@@ -135,6 +151,9 @@ class OwnServersTest {
         // Half a second between two of them, longer than one look for more.
         val rare = echo(900, seconds = 2, bitrate = 8_000, size = 500)
         assertEquals(rare.sent, rare.received)
+        // As many bytes are back as were sent, but not of every datagram.
+        val doubled = echo(200, seconds = 1, bitrate = 160_000, size = 200, twice = true)
+        assertEquals(doubled.sent, doubled.received)
     }
 
     @Test

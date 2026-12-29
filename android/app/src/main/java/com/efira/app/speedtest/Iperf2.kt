@@ -21,8 +21,8 @@ import javax.net.SocketFactory
  * An iPerf 2 client, send only (as iperf 2.0.12, which lacks `--reverse`): `iperf -c host -p port -t seconds
  * -P streams [-u] [-b bitrate] [-l length]`. iPerf 2 has no control connection. Over TCP the phone's own byte count is
  * the result (iperf's client reports the same). Over UDP it sends numbered datagrams, ends with a negative number, and
- * the server's report (bytes received, jitter, losses) is the result; a stream whose report is lost counts with what it
- * sent.
+ * the server's report (bytes received, jitter, losses) is the result; without one of every
+ * stream it is what the phone sent.
  */
 class Iperf2(
     private val sockets: SocketFactory,
@@ -47,7 +47,7 @@ class Iperf2(
         val stop = AtomicBoolean(false)
         val tcp = ArrayList<Socket>()
         val datagrams = ArrayList<DatagramSocket>()
-        val sending = ArrayList<Sending>()
+        val reports = java.util.Collections.synchronizedList(ArrayList<Report>())
         val workers = ArrayList<Thread>()
         val perStream = if (rate > 0) rate / streams else 0L
         try {
@@ -72,10 +72,7 @@ class Iperf2(
             val started = System.nanoTime()
             val end = started + seconds * 1_000_000_000L
             for (socket in tcp) workers += Thread { sendTcp(socket, counted, stop, perStream, end) }.apply { isDaemon = true; start() }
-            for (socket in datagrams) {
-                val stream = Sending().also(sending::add)
-                workers += Thread { sendUdp(socket, stream, counted, stop, perStream, end) }.apply { isDaemon = true; start() }
-            }
+            for (socket in datagrams) workers += Thread { sendUdp(socket, counted, stop, perStream, end)?.let(reports::add) }.apply { isDaemon = true; start() }
             val points = ArrayDeque<Pair<Long, Long>>()
             while (System.nanoTime() < end) {
                 currentCoroutineContext().ensureActive()
@@ -91,15 +88,16 @@ class Iperf2(
             for (worker in workers) worker.join(if (udp) FIN_WAIT_MS else 2000)
             val durationMs = (ended - started) / 1_000_000
             val sent = counted.get()
-            val reports = sending.mapNotNull { it.report }
-            if (reports.isNotEmpty()) {
-                val bytes = sending.sumOf { it.report?.bytes ?: it.bytes }
-                val serverMs = reports.maxOf { it.seconds } * 1000
+            // What the server says, if it says it of every stream; the sum of some is neither what arrived nor what was sent.
+            val told = synchronized(reports) { reports.toList() }.takeIf { udp && it.size == streams }
+            if (told != null) {
+                val bytes = told.sumOf { it.bytes }
+                val serverMs = told.maxOf { it.seconds } * 1000
                 val ms = if (serverMs > 0) serverMs else durationMs.toDouble()
                 Iperf3Result(
                     if (ms > 0) bytes * 8_000.0 / ms else 0.0, bytes, durationMs,
-                    jitterMs = reports.map { it.jitterMs }.average(), lost = reports.sumOf { it.lost },
-                    packets = reports.sumOf { it.datagrams }, outOfOrder = reports.sumOf { it.outOfOrder },
+                    jitterMs = told.map { it.jitterMs }.average(), lost = told.sumOf { it.lost },
+                    packets = told.sumOf { it.datagrams }, outOfOrder = told.sumOf { it.outOfOrder },
                 )
             } else {
                 Iperf3Result(if (durationMs > 0) sent * 8_000.0 / durationMs else 0.0, sent, durationMs)
@@ -145,14 +143,8 @@ class Iperf2(
         }
     }
 
-    /** A UDP stream: the bytes it sent, and the server's report on it (null while there is none). */
-    private class Sending {
-        @Volatile var bytes = 0L
-        @Volatile var report: Report? = null
-    }
-
-    /** Sends until [end], then repeats the FIN until the server's report arrives (none may). */
-    private fun sendUdp(socket: DatagramSocket, stream: Sending, counted: AtomicLong, stop: AtomicBoolean, rate: Long, end: Long) {
+    /** Sends until [end], then repeats the FIN until the server's report arrives (null if none does). */
+    private fun sendUdp(socket: DatagramSocket, counted: AtomicLong, stop: AtomicBoolean, rate: Long, end: Long): Report? {
         val payload = pattern(block)
         payload.fill(0, 0, UDP_HEAD + CLIENT_HEAD)
         val head = ByteBuffer.wrap(payload)
@@ -178,10 +170,9 @@ class Iperf2(
                 try {
                     socket.send(packet)
                 } catch (e: IOException) {
-                    if (stop.get()) return
+                    if (stop.get()) return null
                 }
                 sent += block
-                stream.bytes = sent
                 counted.addAndGet(block.toLong())
                 moved?.addAndGet(block.toLong())
             }
@@ -192,8 +183,7 @@ class Iperf2(
                 socket.send(packet)
                 try {
                     socket.receive(answer)
-                    stream.report = report(answer.data, answer.length)
-                    return
+                    return report(answer.data, answer.length)
                 } catch (_: SocketTimeoutException) {
                     // No report yet: resend the FIN.
                 }
@@ -201,6 +191,7 @@ class Iperf2(
         } catch (_: IOException) {
             // Closed at the end.
         }
+        return null
     }
 
     internal class Report(val bytes: Long, val seconds: Double, val lost: Long, val outOfOrder: Long, val datagrams: Long, val jitterMs: Double)

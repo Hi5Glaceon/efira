@@ -60,6 +60,8 @@ class EchoTest(
         val addresses = resolve(host).ifEmpty { throw IOException("cannot resolve $host") }
         val sentBytes = AtomicLong()
         val echoBytes = AtomicLong()
+        /** The datagrams an echo came back of, one that came twice counted once (UDP). */
+        val answered = AtomicLong()
         val stop = AtomicBoolean(false)
         val rtts = java.util.Collections.synchronizedList(ArrayList<Double>())
         val lastRtt = AtomicLong(-1)
@@ -79,7 +81,6 @@ class EchoTest(
                 socket.connect(InetSocketAddress(udpAddress(addresses, host), port))
                 socket.soTimeout = 300
                 val seen = BitSet()
-                val counter = AtomicLong()
                 threads += Thread {
                     val packet = DatagramPacket(ByteArray(datagram + 64), datagram + 64)
                     while (!stop.get()) {
@@ -100,13 +101,13 @@ class EchoTest(
                         synchronized(seen) {
                             if (number < 0 || seen[number]) return@synchronized
                             seen.set(number)
-                            counter.incrementAndGet()
+                            answered.incrementAndGet()
                             val ms = (now - head.getLong(8)) / 1e6
                             rtts += ms
                             lastRtt.set((ms * 1000).toLong())
                         }
                     }
-                    receivedCount = counter.get()
+                    receivedCount = answered.get()
                 }.apply { isDaemon = true; start() }
                 threads += Thread {
                     val payload = ByteArray(datagram) { ('0'.code + it % 10).toByte() }
@@ -191,7 +192,8 @@ class EchoTest(
             val longest = synchronized(rtts) { rtts.maxOrNull() }
             val waitMs = longest?.let { (2 * it).toLong().coerceIn(ECHO_WAIT_LEAST_MS, ECHO_WAIT_MS) } ?: ECHO_WAIT_MS
             val waitUntil = System.nanoTime() + waitMs * 1_000_000
-            if (echoBytes.get() > 0 || port != DISCARD_PORT) while (System.nanoTime() < waitUntil && echoBytes.get() < sentBytes.get()) delay(20)
+            fun back() = if (udp) answered.get() * datagram else echoBytes.get()
+            if (echoBytes.get() > 0 || port != DISCARD_PORT) while (System.nanoTime() < waitUntil && back() < sentBytes.get()) delay(20)
         } finally {
             stop.set(true)
             runCatching { udpSocket?.close() }
