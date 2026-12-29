@@ -17,6 +17,10 @@ internal class TypedPrefs(private val held: SharedPreferences) : SharedPreferenc
         default
     }
 
+    /** Null where it is not set, or of another type: the SIM's own value, else the one for all ([Settings.scoped]). */
+    fun intOrNull(key: String): Int? = if (contains(key)) typed(null) { held.getInt(key, 0) } else null
+    fun booleanOrNull(key: String): Boolean? = if (contains(key)) typed(null) { held.getBoolean(key, false) } else null
+
     override fun getString(key: String?, defValue: String?): String? = typed(defValue) { held.getString(key, defValue) }
     override fun getStringSet(key: String?, defValues: Set<String>?): Set<String>? = typed(defValues) { held.getStringSet(key, defValues) }
     override fun getInt(key: String?, defValue: Int): Int = typed(defValue) { held.getInt(key, defValue) }

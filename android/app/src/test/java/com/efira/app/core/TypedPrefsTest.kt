@@ -29,6 +29,9 @@ class TypedPrefsTest {
         assertNull(prefs.getString("theme", null))
         assertEquals(setOf("rlc"), prefs.getStringSet("hidden", setOf("rlc")))
         assertEquals(3, prefs.getInt("rows", 3))
+        // A SIM's own value: as if it had none, so the one for all holds.
+        assertNull(prefs.booleanOrNull("glass"))
+        assertNull(prefs.intOrNull("rows"))
         assertTrue(prefs.contains("glass"))
         assertEquals(6, prefs.all.size)
     }
@@ -40,5 +43,6 @@ class TypedPrefsTest {
             prefs.getBoolean("glass", true), prefs.getLong("span", 0), prefs.getFloat("scale", 0f), prefs.getString("theme", null),
             prefs.getStringSet("hidden", null), prefs.getInt("rows", 0), prefs.getInt("other", 9),
         ))
+        assertEquals(listOf(false, 4, null, null), listOf(prefs.booleanOrNull("glass"), prefs.intOrNull("rows"), prefs.booleanOrNull("other"), prefs.intOrNull("other")))
     }
 }

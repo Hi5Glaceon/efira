@@ -144,7 +144,7 @@ object SettingsFile {
         val root = runCatching { Json.parseToJsonElement(text.trim()).jsonObject }.getOrNull() ?: return null
         fun plain(key: String) = root[key] as? JsonPrimitive
         if (plain("efira")?.contentOrNull != KIND) return null
-        if ((plain("version")?.intOrNull ?: 0) > VERSION) return null
+        if ("version" in root && (plain("version")?.intOrNull ?: return null) > VERSION) return null
         val parts = root["parts"] as? JsonObject ?: return null
         val read = Part.entries.mapNotNull { part ->
             val files = parts[part.id] as? JsonObject ?: return@mapNotNull null
@@ -266,7 +266,7 @@ object SettingsFile {
             "bool" -> (value as? JsonPrimitive)?.booleanOrNull
             "int" -> (value as? JsonPrimitive)?.intOrNull
             "long" -> (value as? JsonPrimitive)?.longOrNull
-            "float" -> (value as? JsonPrimitive)?.doubleOrNull?.toFloat()
+            "float" -> (value as? JsonPrimitive)?.doubleOrNull?.toFloat()?.takeIf { it.isFinite() }
             "string" -> (value as? JsonPrimitive)?.takeIf { it.isString }?.content
             "strings" -> (value as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }?.toSet()
             else -> null
