@@ -28,6 +28,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.file.Files
 
@@ -419,6 +420,48 @@ class ModemLogTest {
         live.drain()
         assertEquals(setOf(1), live.view(at).android.filterValues { it.carries }.keys)
         live.close()
+    }
+
+    /** A file on a disk with room for [room] bytes: what goes past them is not written. */
+    private class Full(file: File, var room: Long = Long.MAX_VALUE) : RandomAccessFile(file, "rw") {
+        override fun write(b: ByteArray) {
+            val fits = minOf(b.size.toLong(), room - filePointer).toInt()
+            super.write(b, 0, fits)
+            if (fits < b.size) throw IOException("No space left on device")
+        }
+    }
+
+    @Test
+    fun aFullDiskCostsNoRecordAlreadyWritten() {
+        val file = File(temp(), "full.mlog")
+        lateinit var disk: Full
+        val writer = LogWriter(file, meta) { Full(it).also { made -> disk = made } }
+        val builder = ChunkBuilder()
+        fun line(k: Int) = writer.append(builder.add(AppRecord(1_000_000L + k, -1, "line $k")))
+        fun lines() = LogFormat.open(file).let { log -> log.chunks.flatMap { LogFormat.records(file, it) } }.map { (it as AppRecord).text }
+        for (k in 1..200) line(k)
+        val raw = ByteArray(20_000) { (it * 31).toByte() }
+        val diag = LogFormat.pack(raw, raw.size, 1, 1_000_000, 1_000_200, codec = LogFormat.STORED, kind = LogFormat.DIAG)
+        // With room, raw DIAG goes before the records of the open end.
+        writer.insert(diag, builder.openBytes())
+        assertEquals((1..200).map { "line $it" }, lines())
+        assertEquals(1, LogFormat.open(file).diag.size)
+        // Without: the log is as it was.
+        val whole = file.readBytes()
+        disk.room = file.length() + 5_000
+        assertTrue(runCatching { writer.insert(diag, builder.openBytes()) }.exceptionOrNull() is IOException)
+        assertTrue(whole.contentEquals(file.readBytes()))
+        // A chunk larger than the records it stands for (they don't compress) may not fit either.
+        assertTrue(runCatching { writer.seal(LogFormat.pack(raw, raw.size, 1, 1_000_000, 1_000_200, codec = LogFormat.STORED)) }.exceptionOrNull() is IOException)
+        assertTrue(whole.contentEquals(file.readBytes()))
+        // With room again it goes on from there.
+        disk.room = Long.MAX_VALUE
+        line(201)
+        writer.insert(diag, builder.openBytes())
+        writer.seal(builder.seal()!!.pack())
+        writer.close()
+        assertEquals((1..201).map { "line $it" }, lines())
+        assertEquals(2, LogFormat.open(file).diag.size)
     }
 
     @Test
