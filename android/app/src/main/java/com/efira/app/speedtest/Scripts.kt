@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import android.telephony.SubscriptionManager
 import com.efira.app.modem.ModemJournal
 import com.efira.app.modem.ModemMonitor
@@ -919,9 +920,10 @@ class Scripts(
     }
 
     private suspend fun countdown(key: String, ms: Long) {
-        val from = System.currentTimeMillis()
+        // Not the wall clock: set back meanwhile (the network's time), the wait would last that much longer.
+        val from = SystemClock.elapsedRealtime()
         while (true) {
-            val gone = System.currentTimeMillis() - from
+            val gone = SystemClock.elapsedRealtime() - from
             if (gone >= ms) break
             updateActive(key) { it.copy(progress = gone.toFloat() / ms) }
             delay(minOf(250L, ms - gone))
