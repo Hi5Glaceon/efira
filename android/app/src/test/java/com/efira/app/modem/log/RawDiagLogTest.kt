@@ -19,6 +19,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.file.Files
+import java.util.concurrent.ExecutorService
 import kotlin.random.Random
 
 /**
@@ -238,6 +239,32 @@ class RawDiagLogTest {
         live.close()
         // Ended meanwhile: all is in the file.
         assertEquals(null, live.checkpoint())
+    }
+
+    /** The disk fills up between the records and the raw DIAG beside them, of which a part has to tell. */
+    @Test
+    fun rawDiagThatNeverReachedTheDiskIsToldOf() {
+        fun of(owner: Any, field: String): Any = owner.javaClass.getDeclaredField(field).apply { isAccessible = true }.get(owner)!!
+        val file = File(temp(), "full.mlog")
+        val live = ModemSession.live(file, meta, ModemProcessor(decoder), SdmState())
+        fun add(at: Long) {
+            val snapshot = snapshot(at, -90.0)
+            live.addReading(CellsRecord(snapshot), Reading.Cells(snapshot))
+            live.addDiag(DiagRecord(at + 1, DiagRecord.SHANNON, entry(0x7F, 1, 5, byteArrayOf(0x7F, 1, 2, 0x7E))))
+        }
+        add(1_001_000)
+        assertEquals(null, live.checkpoint())
+        add(1_002_000)
+        live.diagPacker!!.execute {
+            while (LogFormat.open(file, openEnd = false).chunks.size < 2) Thread.sleep(5)
+            (of(live, "io") as ExecutorService).submit {}.get()
+            (of(of(live, "writer"), "out") as RandomAccessFile).close()
+        }
+        assertEquals(1_002_001L, live.checkpoint())
+        // The next time too, and not where it is left out.
+        assertEquals(1_002_001L, live.checkpoint())
+        assertEquals(null, live.checkpoint(diag = false))
+        live.close()
     }
 
     @Test

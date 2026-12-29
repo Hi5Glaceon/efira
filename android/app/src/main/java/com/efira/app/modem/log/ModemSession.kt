@@ -581,6 +581,10 @@ class ModemSession private constructor(
     /** The open raw-DIAG chunk, separate from the records'; inserted before the open end when full ([sealDiag]). */
     private val diagBuilder = ChunkBuilder()
 
+    /** The raw-DIAG chunks sealed so far, and by number when those begin that are not on disk (yet). */
+    private var diagSealed = 0
+    private val diagPending = HashMap<Int, Long>()
+
     /** Raw DIAG bytes waiting to be packed and written. */
     private val diagWaiting = java.util.concurrent.atomic.AtomicLong()
 
@@ -616,6 +620,8 @@ class ModemSession private constructor(
         val sealed = diagBuilder.seal() ?: return
         val target = writer ?: return
         val size = sealed.raw.size.toLong()
+        val number = diagSealed++
+        diagPending[number] = sealed.firstAt
         diagWaiting.addAndGet(size)
         diagPacker?.execute {
             // When behind (a modem asked for everything sends megabytes a second): fastest DEFLATE, which runs in the
@@ -631,7 +637,10 @@ class ModemSession private constructor(
                 val open = builder.openBytes()
                 io?.execute {
                     try {
-                        if (packed != null && !writeFailed) target.insert(packed, open)
+                        if (packed != null && !writeFailed) {
+                            target.insert(packed, open)
+                            synchronized(lock) { diagPending.remove(number) }
+                        }
                     } catch (_: IOException) {
                         writeFailed = true
                     } finally {
@@ -681,19 +690,23 @@ class ModemSession private constructor(
     /**
      * Seals the open chunks and waits until they are on disk: the file then holds all but the newest records
      * ([LogCut] of a log being written). Returns the time of the earliest record that did not get there (the disk is
-     * full), null if all did. Blocking.
+     * full), raw DIAG only with [diag]; null if all did. Blocking.
      */
-    fun checkpoint(): Long? {
-        val sealed = synchronized(lock) {
+    fun checkpoint(diag: Boolean = true): Long? {
+        val (sealed, sealedDiag) = synchronized(lock) {
             if (writer == null) return null
             if (!closed) {
                 sealDiag()
                 seal()
             }
-            chunks.size
+            chunks.size to diagSealed
         }
         drain()
-        return synchronized(lock) { pending.filterKeys { it < sealed }.values.minOfOrNull { records -> records.minOf { it.at } } }
+        return synchronized(lock) {
+            val records = pending.filterKeys { it < sealed }.values.map { records -> records.minOf { it.at } }
+            val raw = if (diag) diagPending.filterKeys { it < sealedDiag }.values else emptyList()
+            (records + raw).minOrNull()
+        }
     }
 
     /**
