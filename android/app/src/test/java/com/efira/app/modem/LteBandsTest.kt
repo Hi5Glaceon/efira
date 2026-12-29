@@ -165,9 +165,14 @@ class LteBandsTest {
             {"slot":2,"earfcn":500,"pci":248,"state":2,"tx":4,"tm":3}],"nr":[]}"""))
         val pcell = RadioCell(rat = Rat.LTE, role = CellRole.PRIMARY, pci = 461, arfcn = 1579)
         val sim = ResolvedSim(SimRadio(1, 0, "Test", NetworkMode.LTE_CA, listOf(pcell), diag = diag), null, ResolvedCell(pcell, null), emptyList(), emptyList())
-        val filled = sim.withLteBands(NrFrame(lteModes = mapOf(LteCellId(1579, 461) to 9, b7 to 9, b1 to 9))).sim.diag!!.carriers
+        val filled = sim.withLteModes(NrFrame(lteModes = mapOf(LteCellId(1579, 461) to 9, b7 to 9, b1 to 9))).sim.diag!!.carriers
         assertNull(filled[0].transmissionMode)
         assertEquals(listOf(9, 3), filled.drop(1).map { it.transmissionMode })
+        // Mode 4 as the modem named it before, 9 in RRC since: the newer one. Without RRC the last one named stands.
+        val held = LinkHeld(mapOf(0 to mapOf(HeldCarrier(false, 1, b7.earfcn, b7.pci) to mapOf(HeldFigure.TRANSMISSION_MODE to 4))))
+        fun shown(frame: NrFrame?) = sim.filledIn(held, null, null, null, frame?.let { mapOf(0 to it) }, null).sim.diag!!.carriers[1].transmissionMode
+        assertEquals(9, shown(NrFrame(lteModes = mapOf(b7 to 9))))
+        assertEquals(4, shown(null))
     }
 
     @Test
