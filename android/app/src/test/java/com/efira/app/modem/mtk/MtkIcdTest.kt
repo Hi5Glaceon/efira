@@ -11,6 +11,7 @@ import com.efira.app.modem.SourceKind
 import com.efira.app.modem.qc.DiagStats
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -399,6 +400,63 @@ class MtkIcdTest {
         // The first SCell, inactive and last measured over 2 s ago, stays too.
         val quiet = lte().filter { !(it.code == MtkIcdLayouts.LTE_SERVING && it.ageMs == 200L) } + aggregation(5_000, first.toMutableList().also { it[3] = 0 }) + chains(40, 1)
         assertEquals(listOf(2, 1), MtkLte.statistics(quiet)!!.getJSONArray("carriers").let { a -> (0 until a.length()).map { a.getJSONObject(it).getInt("state") } })
+    }
+
+    /** A serving cell measurement of a carrier. */
+    private fun measured(age: Long, carrier: Int, earfcn: Int, pci: Int) = record(MtkIcdLayouts.LTE_SERVING, 10, age, mapOf("PCI" to pci.toLong(), "Carrier type" to carrier.toLong(), "EARFCN" to earfcn.toLong()),
+        listOf(mapOf("RSRP" to twos(-97, 16), "Dl Bandwidth" to 5)))
+
+    private fun carriersOf(records: List<MtkNr.Record>) = DiagStats.parse(JSONObject(MtkLte.statistics(records)!!.toString())).carriers
+
+    /** The cells of a site often share a PCI: the PBCH read on one channel says nothing of the others' antennas. */
+    @Test
+    fun thePcellsAntennasAreNotAnotherChannels() {
+        val pbch = record(MtkIcdLayouts.LTE_PBCH, 4, 5_000, emptyMap(), listOf(mapOf("Serving Cell ID" to 69, "CRC Result" to 1, "Transmit Antenna Config" to 2)))
+        val sib = record(MtkIcdLayouts.LTE_SIB_READ, 3, 60_000, mapOf("Physical Cell ID" to 69, "Freq" to 3050, "Antennas" to 2))
+        val read = carriersOf(listOf(measured(100, 0, 1300, 69), measured(100, 1, 500, 69), measured(100, 2, 3050, 69), pbch, sib))
+        // The third was camped on once: its own SIB names them, by channel.
+        assertEquals(listOf(4, null, 2), read.map { it.txAntennas })
+    }
+
+    /** The second carrier's index goes to another cell: the old one's link state is not the new one's. */
+    @Test
+    fun aCellNewOnItsIndexBeginsWithItsOwnReports() {
+        fun reports(age: Long, rank: Int, cqi: Int) = record(MtkIcdLayouts.LTE_CSF, 2, age, emptyMap(), listOf(
+            mapOf("Reporting Type" to 2, "Rank Indicator" to (rank - 1).toLong(), "Carrier Index" to 1),
+            mapOf("Reporting Type" to 1, "CQI Codeword 0" to cqi.toLong(), "CQI Codeword 1" to cqi.toLong(), "Carrier Index" to 1),
+        ))
+        fun load(age: Long, bler: Int) = record(MtkIcdLayouts.LTE_TB0, 4, age, mapOf("Serving Cell Index" to 1, "MIMO PDSCH Throughput0" to 80_000_000, "DL BLER0" to bler.toLong(), "DL TB Number0" to 500))
+        val before = (0 until 5).flatMap { listOf(measured(1_200L + 100 * it, 0, 1300, 245), measured(1_200L + 100 * it, 1, 3050, 12)) } + reports(1_300, 4, 15) + load(1_250, 8)
+        val after = (0 until 5).flatMap { listOf(measured(100L + 100 * it, 0, 1300, 245), measured(100L + 100 * it, 1, 500, 99)) }
+        val fresh = carriersOf(before + after)[1]
+        assertEquals("500 99", "${fresh.earfcn} ${fresh.pci}")
+        assertNull(fresh.reportedRank)
+        assertNull(fresh.rank)
+        assertNull(fresh.cqi0)
+        assertNull(fresh.bler)
+        // The last second's traffic went on.
+        assertEquals(80 / 0.92, fresh.mbps, 1e-9)
+        // Its own reports count.
+        val told = carriersOf(before + after + reports(300, 2, 7) + load(200, 3))[1]
+        assertEquals("2 7.0 3.0", "${told.rank} ${told.cqi0} ${told.bler}")
+        // Across rounds: the helper no longer has a measurement of the cell before, the app remembers it.
+        val rounds = MtkNr.Measurings()
+        rounds.on(before.filter { it.ageMs >= 1_000 }.map { MtkNr.Record(it.code, it.ageMs - 1_000, it.body) }, 10_000)
+        val now = after + reports(1_300, 4, 15)
+        rounds.on(now, 11_000)
+        assertFalse(MtkLte.statistics(now, rounds)!!.getJSONArray("carriers").getJSONObject(1).has("rank"))
+        assertTrue(MtkLte.statistics(now)!!.getJSONArray("carriers").getJSONObject(1).has("rank"))
+    }
+
+    /** The 100 ms records may have the second SCell alone: the PCell's own second still counts. */
+    @Test
+    fun aCarrierWithoutHundredsKeepsItsSecond() {
+        val load = record(MtkIcdLayouts.LTE_TB0, 4, 50, mapOf("Serving Cell Index" to 0, "MIMO PDSCH Throughput0" to 60_000_000, "DL BLER0" to 0, "DL TB Number0" to 500))
+        val records = listOf(measured(100, 0, 1300, 245), measured(100, 1, 3050, 12), load) + periods(1, 25)
+        val (primary, second) = carriersOf(records)
+        assertEquals(60.0, primary.mbps, 1e-9)
+        // 25 Mbit/s on each codeword, a tenth of the blocks lost.
+        assertEquals(50 / 0.9, second.mbps, 1e-6)
     }
 
     @Test

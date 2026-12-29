@@ -799,6 +799,12 @@ object MtkNr {
         /** The same of each NR serving cell: since when, and when last. */
         private val spans = HashMap<Cell, Pair<Long, Long>>()
 
+        /** An LTE carrier index's cell (channel, PCI), its last measurement, and its first one after another cell's. */
+        private class Held(val cell: Pair<Long, Int>, var last: Long, val since: Long?)
+
+        /** The cell each LTE carrier index was last measured on. */
+        private val lte = HashMap<Int, Held>()
+
         /** When the modem synchronised to a serving cell's TRS or SSB, by carrier index and PCI ([tracked]). */
         private val synced = HashMap<Pair<Int, Int>, MutableList<Long>>()
 
@@ -812,6 +818,14 @@ object MtkNr {
                 if (lteLast != Long.MIN_VALUE && at <= lteLast) continue
                 if (lteLast == Long.MIN_VALUE || at - lteLast > FRESH_MS) lteSince = at
                 lteLast = at
+            }
+            for (r in records.filter { it.code == LTE_SERVING && it.ageMs <= RHYTHM_MS }.sortedByDescending { it.ageMs }) {
+                val measured = MtkLte.serving(r.body) ?: continue
+                val cell = measured.earfcn to measured.pci
+                val at = now - r.ageMs
+                val before = lte[measured.carrier]
+                if (before != null && at <= before.last) continue
+                if (before?.cell == cell) before.last = at else lte[measured.carrier] = Held(cell, at, at.takeIf { before != null })
             }
             for (r in records) {
                 if (r.ageMs > RHYTHM_MS) continue
@@ -845,6 +859,12 @@ object MtkNr {
          */
         fun tracked(carrier: Int?, pci: Int): Boolean =
             synced.any { (of, at) -> of.second == pci && (carrier == null || of.first == carrier) && measuring(at.map { now - it }) }
+
+        /**
+         * How long ago each LTE carrier index was first measured on the cell it has now, for those that had another one
+         * before: what the modem said of the index earlier is that cell's.
+         */
+        fun changed(): Map<Int, Long> = lte.mapNotNull { (index, held) -> held.since?.let { index to now - it } }.toMap()
 
         /**
          * SCells of [code] measured recently but no longer ([measuring], at least [least]), except those [except]
