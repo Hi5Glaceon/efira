@@ -58,13 +58,17 @@ class MtkPlaces(private val stacks: MtkStacks) {
         // A GSM cell's BSIC may come later than its channel.
         val on = cell.arfcn to cell.pci.takeIf { cell.rat != Rat.GSM }
         cell.cellId?.let { id ->
-            seen[identity(cell.rat, cell.tac, id)] = on
+            // Android may leave the area out; NAS tells it of the same cell.
+            seen[identity(cell.rat, cell.tac ?: named?.area?.takeIf { named.cellId == id }, id)] = on
             if (named?.cellId != id) return cell
             // On a cell several networks share, RRC and Android may name another one than the SIM is registered in.
             return if (cell.mcc == named.mcc && cell.mnc == named.mnc && cell.tac != null) cell
             else cell.copy(mcc = named.mcc, mnc = named.mnc, tac = cell.tac ?: named.area)
         }
-        if (named == null || seen.getOrPut(identity(named.rat, named.area, named.cellId)) { on } != on) return cell
+        if (named == null) return cell
+        // Seen before by its identity alone, it is taken for this one.
+        val first = seen.getOrPut(identity(named.rat, named.area, named.cellId)) { seen.remove(identity(named.rat, null, named.cellId)) ?: on }
+        if (first != on) return cell
         return cell.copy(mcc = named.mcc, mnc = named.mnc, tac = named.area, cellId = named.cellId)
     }
 

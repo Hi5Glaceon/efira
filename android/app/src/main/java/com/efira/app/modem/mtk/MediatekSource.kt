@@ -1455,11 +1455,11 @@ class MediatekSource internal constructor(
                 val paused = lte == null && on(Rat.LTE, sims[target]) && (said?.endc == true || seen.anchored())
                 // The SIM's technology per the modem's own measurements: LTE if it measures an LTE cell it is on (with
                 // or without NR), NR if it measures only NR. Android reported it 1–2 s late.
-                val rat = if (lte == null && !paused) Rat.NR else Rat.LTE
                 val cells = json.optJSONArray("nr")
                 val onNr = cells != null && cells.length() > 0
-                // None where the round has records of an SCell alone.
+                // None where the round has records of an SCell alone: those don't bring a SIM to NR.
                 val primary = cells?.let { all -> (0 until all.length()).map(all::getJSONObject).firstOrNull { it.optBoolean("pcell") } }
+                val rat = if (lte == null && !paused && (primary != null || on(Rat.NR, sims[target]))) Rat.NR else Rat.LTE
                 // NR's TA as the modem last set it, else from its last access to this cell (an SCell's access gives
                 // another); LTE's from the last access while its cell is the serving one.
                 (said?.advance(primary?.optInt("scs", 15))
@@ -1494,7 +1494,7 @@ class MediatekSource internal constructor(
                 // The NR leg beside LTE as the modem reports it, where its log has NR at all (NR serving cell records
                 // of any age).
                 val ended = listOfNotNull(legEnded[number], said?.scgFailedAt?.takeIf { it > 0 }).maxOrNull()
-                if (rat == Rat.LTE && mine.any { it.code == MtkNrLayouts.SERVING }) {
+                if ((lte != null || paused) && mine.any { it.code == MtkNrLayouts.SERVING }) {
                     val elsewhere = reading.snapshot.sims.filter { it.slot != sims[target].slot }.mapNotNull { it.primary }.map { it.mcc to it.mnc }.toSet()
                     radio = radio.withModemLeg(seen.leg(ended, paused), diag, elsewhere)
                 }
@@ -1502,6 +1502,7 @@ class MediatekSource internal constructor(
                 // has no NR.
                 radio = radio.copy(mode = when {
                     rat == Rat.NR -> NetworkMode.NR_SA
+                    radio.primary?.rat != Rat.LTE -> radio.mode
                     radio.mode == NetworkMode.NR_NSA -> NetworkMode.NR_NSA
                     diag.carriers.any { it.slot > 0 && it.state == 2 } -> NetworkMode.LTE_CA
                     else -> NetworkMode.LTE

@@ -116,6 +116,21 @@ class MtkPlacesTest {
         assertEquals(none, places.named(cell(Rat.GSM, 61, null)))
     }
 
+    /** Android names the cell without its area: NAS, late with a change, does not name the next one after it. */
+    @Test
+    fun aGsmCellNamedWithoutItsAreaIsStillThatCell() {
+        val places = Nas()
+        places.told(rac(active = 2, tech = 1, area = 100, cellId = 20_254))
+        assertEquals("001 01 100 20254", places.named(cell(Rat.GSM, 71, null, id = 20_254)))
+        assertEquals(none, places.named(cell(Rat.GSM, 85, null)))
+        // Before NAS told of it, too.
+        val first = Nas()
+        first.named(cell(Rat.GSM, 71, null, id = 20_254))
+        first.told(rac(active = 2, tech = 1, area = 100, cellId = 20_254))
+        assertEquals(none, first.named(cell(Rat.GSM, 85, null)))
+        assertEquals("001 01 100 20254", first.named(cell(Rat.GSM, 71, null)))
+    }
+
     /**
      * A Dimensity 800U numbers its engineering messages' stacks from 2: "2" is SIM 1's there, SIM 2's on the others.
      * Until it is known which, an LTE cell stays unnamed rather than get the other SIM's.

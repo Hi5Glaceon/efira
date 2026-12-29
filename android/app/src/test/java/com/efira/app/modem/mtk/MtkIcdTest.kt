@@ -336,6 +336,23 @@ class MtkIcdTest {
         assertEquals(listOf(100 to -108.0), nrOf(listOf(before, after, measuredNr(20, 0, 100, 372750, 3, -108))).map { it.pci to it.rsrp })
     }
 
+    /** The rank, CQI, BLER and power of the cell before are not the new one's; the last second's traffic went on. */
+    @Test
+    fun anNrCellNewOnItsIndexBeginsWithItsOwnReports() {
+        fun reports(age: Long, rank: Int, cqi: Int) = record(MtkNrLayouts.CSI, 2, age, emptyMap(), listOf(mapOf(
+            "Carrier Index" to 0L, "RI Valid" to 1L, "RI Value" to (rank - 1).toLong(), "WB CQI0 Valid" to 1L, "WB CQI0 Value" to cqi.toLong(),
+        )))
+        fun of(vararg records: MtkNr.Record) = MtkNr.statistics(records.toList())!!.getJSONArray("nr").getJSONObject(0)
+        val before = listOf(measuredNr(900, 0, 100, 372750, 3, -110), reports(700, 2, 13))
+        val after = measuredNr(100, 0, 200, 372750, 3, -85)
+        assertEquals("1 13.0", of(*before.toTypedArray()).let { "${it.getInt("ri") - 1} ${it.getDouble("cqi")}" })
+        val fresh = of(*before.toTypedArray(), after)
+        assertEquals(200, fresh.getInt("pci"))
+        assertFalse(fresh.has("ri"))
+        assertFalse(fresh.has("cqi"))
+        assertEquals(7, of(*before.toTypedArray(), after, reports(50, 1, 7)).getInt("cqi"))
+    }
+
     /** Two carriers with one PCI: what is known of the PCell's channel is not the SCell's. */
     @Test
     fun anNrScellKeepsItsChannelBesideAPcellOfTheSamePci() {
@@ -344,6 +361,12 @@ class MtkIcdTest {
         val (pcell, scell) = nrOf(listOf(measuredNr(100, 0, 248, 372750, 3, -90), dci(0, 372750), dci(1, 641760), config))
         assertEquals("372750 -90.0 20", "${pcell.arfcn} ${pcell.rsrp} ${pcell.bandwidthMhz}")
         assertEquals("641760 null null", "${scell.arfcn} ${scell.rsrp} ${scell.bandwidthMhz}")
+        // Nor is what was measured under its own index before it went there.
+        val gone = nrOf(listOf(measuredNr(400, 0, 248, 372750, 3, -95), dci(0, 641760))).single()
+        assertEquals("641760 null", "${gone.arfcn} ${gone.rsrp}")
+        // Half a carrier off it is the same cell, by another number.
+        val middle = nrOf(listOf(measuredNr(400, 0, 248, 641760, 78, -95), dci(0, 643296))).single()
+        assertEquals("641760 -95.0", "${middle.arfcn} ${middle.rsrp}")
     }
 
     /** A round may bring records of an SCell alone: the SIM stays on its cell. */
@@ -355,6 +378,32 @@ class MtkIcdTest {
         assertEquals("372750 1 4711 -100.0", read.primary!!.let { "${it.arfcn} ${it.pci} ${it.cellId} ${it.rsrp}" })
         assertEquals(listOf(99), read.cells.filter { it.role == CellRole.SECONDARY }.map { it.pci })
         assertEquals(listOf(false), read.diag!!.nr.map { it.pcell })
+        // On LTE, or on 3G, it does not bring the SIM to 5G SA.
+        for ((mode, cell) in listOf(NetworkMode.LTE to on.copy(rat = Rat.LTE, arfcn = 1300), NetworkMode.WCDMA to on.copy(rat = Rat.WCDMA, arfcn = 10_588))) {
+            val kept = MediatekSource.withRecords(cells(sim.copy(mode = mode, cells = listOf(cell))), listOf(measuredNr(100, 1, 99, 154570, 28, -95))).snapshot.sims[0]
+            assertEquals(mode, kept.mode)
+            assertEquals(cell.rat, kept.primary?.rat)
+        }
+    }
+
+    /** The third carrier has no measurement of its own: which cell it is follows from the SCells RRC lists. */
+    @Test
+    fun aRankIsNotTheNextCellsOnACarrierWithoutMeasurements() {
+        val rank = record(MtkIcdLayouts.LTE_CSF, 2, 900, emptyMap(), listOf(mapOf("Reporting Type" to 2L, "Rank Indicator" to 1L, "Carrier Index" to 2L)))
+        val base = listOf(measured(100, 0, 1300, 245), measured(100, 1, 3050, 12), aggregation(1_500, first, second), rank, chains(40, 2, -95))
+        fun third(now: MtkNr.Record) = carriersOf(base + now).single { it.slot == 2 }
+        assertEquals("500 2", third(aggregation(400, first, second)).let { "${it.earfcn} ${it.reportedRank}" })
+        assertEquals("600 null", third(aggregation(400, first, listOf(600, 99, 2, 1, 4))).let { "${it.earfcn} ${it.reportedRank}" })
+    }
+
+    /** A measurement may lack the RSSI: the last one's is the same cell's or none. */
+    @Test
+    fun theRssiIsThatOfTheCellTheIndexIsOn() {
+        fun serving(age: Long, earfcn: Int, rssi: Int?) = record(MtkIcdLayouts.LTE_SERVING, 10, age, mapOf("PCI" to 245, "Carrier type" to 0, "EARFCN" to earfcn.toLong()),
+            listOf(mapOf("RSRP" to twos(-97, 16)) + (rssi?.let { mapOf("RSSI" to twos(it, 16)) } ?: emptyMap())))
+        assertEquals(mapOf(0 to -72.0), MtkLte.rssi(listOf(serving(900, 1300, -72), serving(100, 1300, null))))
+        assertEquals(emptyMap<Int, Double>(), MtkLte.rssi(listOf(serving(900, 1300, -72), serving(100, 1652, null))))
+        assertEquals(mapOf(0 to -80.0), MtkLte.rssi(listOf(serving(900, 1300, -72), serving(100, 1652, -80))))
     }
 
     /** Aggregated LTE carriers appear among the SIM's cells (Android lists only the PCell), as on a Helio. */
@@ -453,6 +502,8 @@ class MtkIcdTest {
         val read = carriersOf(listOf(measured(100, 0, 1300, 69), measured(100, 1, 500, 69), measured(100, 2, 3050, 69), pbch, sib))
         // The third was camped on once: its own SIB names them, by channel.
         assertEquals(listOf(4, null, 2), read.map { it.txAntennas })
+        // So it does for the PCell, once it has gone there.
+        assertEquals(2, carriersOf(listOf(measured(900, 0, 1300, 69), measured(100, 0, 3050, 69), pbch, sib)).single().txAntennas)
     }
 
     /** The second carrier's index goes to another cell: the old one's link state is not the new one's. */
@@ -471,6 +522,8 @@ class MtkIcdTest {
         assertNull(fresh.rank)
         assertNull(fresh.cqi0)
         assertNull(fresh.bler)
+        // Its first 100 ms, not used for the rate, don't make the old BLER its own.
+        assertNull(carriersOf(before + after + periods(1, 25, count = 1))[1].bler)
         // The last second's traffic went on.
         assertEquals(80 / 0.92, fresh.mbps, 1e-9)
         // Its own reports count.
