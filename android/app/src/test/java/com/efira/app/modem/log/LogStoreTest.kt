@@ -124,6 +124,22 @@ class LogStoreTest {
         assertTrue(damaged.exists())
     }
 
+    /** Its header is whole, the first chunk's is not: the records behind it are still there. */
+    @Test
+    fun aPruneKeepsALogDamagedAtItsFirstChunk() {
+        val store = LogStore(Folders(temp()))
+        val damaged = ended(store)
+        val chunk = LogFormat.open(damaged).chunks.single()
+        RandomAccessFile(damaged, "rw").use { it.seek(chunk.offset - LogFormat.CHUNK_HEADER); it.write(0) }
+        // Cut short within its only chunk.
+        val short = ended(store)
+        RandomAccessFile(short, "rw").use { it.setLength(LogFormat.open(short).chunks.single().offset + 5) }
+        for (file in listOf(damaged, short)) assertTrue(LogFormat.open(file).chunks.isEmpty())
+        store.prune()
+        assertTrue(damaged.exists())
+        assertTrue(short.exists())
+    }
+
     @Test
     fun aPruneKeepsALogOfRawDiagAlone() {
         val store = LogStore(Folders(temp()))

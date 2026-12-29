@@ -364,7 +364,8 @@ class LogStore internal constructor(
             file, null, isSaved, file.nameWithoutExtension, length,
             opened?.meta?.startedAt?.takeIf { it > 0 } ?: opened?.firstAt ?: modified.takeIf { opened == null && it > 0 }, opened?.lastAt,
             opened?.meta?.device?.ifEmpty { null },
-            empty = if (opened == null) length == 0L else opened.chunks.isEmpty() && opened.diag.isEmpty(),
+            // Read to its end, that is: behind a damaged first chunk the records may still be there.
+            empty = if (opened == null) length == 0L else opened.chunks.isEmpty() && opened.diag.isEmpty() && opened.readTo == opened.size,
             anonymous = opened?.meta?.anonymous == true,
             folder = folder,
             diag = opened?.diag?.isNotEmpty() == true,
