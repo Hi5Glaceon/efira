@@ -56,6 +56,11 @@ class SettingsFileTest {
 
     @Test
     fun takesNoOtherFile() {
+        // Of the right names, but with lists and objects where words and numbers belong.
+        assertNull(SettingsFile.parse("""{"efira":["settings"],"version":1,"parts":{}}"""))
+        assertNull(SettingsFile.parse("""{"efira":{"settings":1}}"""))
+        val strays = SettingsFile.parse("""{"efira":"settings","version":1,"made":[],"device":{},"app":[1],"parts":{"settings":{"settings":{"glass":{"bool":true}}}}}""")!!
+        assertEquals(listOf(null, null, null), listOf(strays.made, strays.device, strays.app))
         assertNull(SettingsFile.parse("""{"efira":"scripts","version":1,"scripts":[]}"""))
         assertNull(SettingsFile.parse("""{"efira":"settings","version":2,"parts":{"settings":{"settings":{"glass":{"bool":true}}}}}"""))
         assertNull(SettingsFile.parse("""{"efira":"settings","version":1,"parts":{}}"""))
