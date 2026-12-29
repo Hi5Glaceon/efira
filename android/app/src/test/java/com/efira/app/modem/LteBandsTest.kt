@@ -209,6 +209,9 @@ class LteBandsTest {
         // 25 blocks: 14 dB over the reference signal's level.
         assertEquals(-90.0, rssi(pcell, frame)!!, 0.05)
         assertEquals(-90.0, rssi(pcell.copy(bandwidthKhz = 5_000), null)!!, 0.05)
+        // 1.4 MHz has six RBs, not the seven its width would give: 10 · lg 6 = 7.78 dB over an RB's.
+        val narrow = pcell.copy(bandwidthKhz = 1_400)
+        assertEquals(narrow.rsrp!! - narrow.rsrq!! + 7.78, rssi(narrow, null)!!, 0.01)
         assertNull(rssi(pcell, null))
         // The source's own stays.
         assertEquals(-88.0, rssi(pcell.copy(rssi = -88.0), frame)!!, 0.0)
