@@ -143,9 +143,13 @@ static int rebuild(const uint8_t *pkt, int len) {
     return payload + 16;
 }
 
-/* Where the first of three .sdm records in a row starts in [b, b + n); −1 when none. */
+/* How far sdm_start() looks, and what has to be in the buffer for it to be sure: the three records too. */
+#define SDM_LOOK 65536
+#define SDM_SURE (SDM_LOOK + 3 * 65540)
+
+/* Where the first of three .sdm records in a row starts in the first SDM_LOOK bytes of [b, b + n); −1 when none. */
 static long sdm_start(const uint8_t *b, long n) {
-    for (long p = 0; p + 4 <= n && p < 65536; p++) {
+    for (long p = 0; p + 4 <= n && p < SDM_LOOK; p++) {
         long at = p;
         int good = 0;
         while (good < 3 && at + 4 <= n) {
@@ -185,7 +189,16 @@ static int read_parts(on_frame each) {
                     if (len < 17 || (have - pos >= 4 && (buf[pos + 2] | buf[pos + 3] << 8) != 0x7f39)) {
                         /* lost step: look for the next record */
                         long s = sdm_start(buf + pos + 1, (long)(have - pos - 1));
-                        if (s < 0) { if (got == 0) { bad += (long)(have - pos); pos = have; } break; }
+                        if (s < 0) {
+                            /* None so near: go on behind what was looked through, once enough is here to be sure. Waiting for
+                             * more instead fills the buffer, and the rest of the file is then never read. */
+                            size_t left = have - pos;
+                            if (got > 0 && left < SDM_SURE) break;
+                            size_t skip = left > SDM_LOOK + 4 ? SDM_LOOK : left;
+                            bad += (long)skip;
+                            pos += skip;
+                            continue;
+                        }
                         bad += s + 1;
                         pos += (size_t)s + 1;
                         continue;
@@ -345,6 +358,7 @@ static void run_frame(const uint8_t *f, int n, long long wall, long long offset)
     progress(nmarks || anchor_from_end ? 0.3 : 0, nmarks || anchor_from_end ? 0.7 : 1);
 }
 
+#ifndef SDM_READ_TEST /* test/sdm_read_test.c has its own */
 int main(int argc, char **argv) {
     const char *idx = NULL;
     long long end = 0;
@@ -403,3 +417,4 @@ int main(int argc, char **argv) {
     fprintf(stderr, "P 1.000\n");
     return 0;
 }
+#endif
