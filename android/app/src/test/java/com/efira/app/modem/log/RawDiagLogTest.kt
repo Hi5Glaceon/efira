@@ -195,7 +195,7 @@ class RawDiagLogTest {
         assertArrayEquals(byteArrayOf(0x10, 0, second.size.toByte(), (second.size shr 8).toByte()) + second, packets[2])
     }
 
-    /** The last raw DIAG is still being packed when the wait for the end is cut short: it goes into the file all the same. */
+    /** The last raw DIAG is still being packed when the waiting thread is interrupted: the file is not free before it is in. */
     @Test
     fun theLastRawDiagIsWrittenHoweverLongItTakesToPack() {
         val file = File(temp(), "slow.mlog")
@@ -205,17 +205,39 @@ class RawDiagLogTest {
         live.addDiag(DiagRecord(1_001_001, DiagRecord.SHANNON, entry(0x7F, 1, 5, byteArrayOf(0x7F, 1, 2, 0x7E))))
         val slow = java.util.concurrent.CountDownLatch(1)
         live.diagPacker!!.execute { slow.await() }
-        val closing = Thread { runCatching { live.close() } }.apply { start() }
+        val stillInterrupted = java.util.concurrent.atomic.AtomicBoolean()
+        val closing = Thread { live.close(); stillInterrupted.set(Thread.currentThread().isInterrupted) }.apply { start() }
+        closing.join(200)
+        closing.interrupt()
         closing.join(200)
         assertTrue("closed before its last chunk was packed", closing.isAlive)
-        closing.interrupt()
-        closing.join()
         slow.countDown()
-        // Whoever ends it a second time waits for the end too.
-        live.close()
+        closing.join()
+        assertTrue(stillInterrupted.get())
         val opened = LogFormat.open(file)
         assertEquals(1, opened.chunks.size)
         assertEquals(1, opened.diag.size)
+    }
+
+    /** A part cut from a log still written ([LogCut]) has its raw DIAG up to then too. */
+    @Test
+    fun aCheckpointWaitsForTheRawDiagBeingPacked() {
+        val file = File(temp(), "checkpoint.mlog")
+        val live = ModemSession.live(file, meta, ModemProcessor(decoder), SdmState())
+        val snapshot = snapshot(1_001_000, -90.0)
+        live.addReading(CellsRecord(snapshot), Reading.Cells(snapshot))
+        live.addDiag(DiagRecord(1_001_001, DiagRecord.SHANNON, entry(0x7F, 1, 5, byteArrayOf(0x7F, 1, 2, 0x7E))))
+        val slow = java.util.concurrent.CountDownLatch(1)
+        live.diagPacker!!.execute { slow.await() }
+        val cutting = Thread { live.checkpoint() }.apply { start() }
+        cutting.join(200)
+        assertTrue("went on before the raw DIAG was packed", cutting.isAlive)
+        slow.countDown()
+        cutting.join()
+        assertEquals(1, LogFormat.open(file, openEnd = false).diag.size)
+        live.close()
+        // Ended meanwhile: all is in the file.
+        assertEquals(null, live.checkpoint())
     }
 
     @Test

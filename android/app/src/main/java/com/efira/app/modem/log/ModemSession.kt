@@ -28,6 +28,7 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -661,8 +662,20 @@ class ModemSession private constructor(
                 diagPacker?.shutdown()
             }
         }
-        diagPacker?.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS)
-        io?.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS)
+        awaitEnd()
+    }
+
+    /** Waits for the packer and the writing thread to end. Told to stop waiting, it goes on: until then the file is not free. */
+    private fun awaitEnd() {
+        var interrupted = false
+        for (thread in listOfNotNull(diagPacker, io)) while (!thread.isTerminated) {
+            try {
+                thread.awaitTermination(1, TimeUnit.HOURS)
+            } catch (_: InterruptedException) {
+                interrupted = true
+            }
+        }
+        if (interrupted) Thread.currentThread().interrupt()
     }
 
     /**
@@ -679,11 +692,7 @@ class ModemSession private constructor(
             }
             chunks.size
         }
-        // Shut down meanwhile (the log ended): close() writes everything, and is waited for.
-        if (runCatching { drain() }.isFailure) runCatching {
-            if (diagPacker?.isShutdown == true) diagPacker.awaitTermination(30, TimeUnit.SECONDS)
-            if (io?.isShutdown == true) io.awaitTermination(30, TimeUnit.SECONDS)
-        }
+        drain()
         return synchronized(lock) { pending.filterKeys { it < sealed }.values.minOfOrNull { records -> records.minOf { it.at } } }
     }
 
@@ -742,10 +751,15 @@ class ModemSession private constructor(
         return (listOfNotNull(mode) + blocks).mapNotNull(com.efira.app.modem.sec.SdmDecode::rawOf).map(::SignalRecord)
     }
 
-    /** Waits for the writing thread to catch up (tests read the file meanwhile). */
+    /** Waits for the packer, then the writing thread to catch up (tests read the file meanwhile). */
     internal fun drain() {
-        diagPacker?.submit {}?.get(30, TimeUnit.SECONDS)
-        io?.submit {}?.get(30, TimeUnit.SECONDS)
+        try {
+            diagPacker?.submit {}?.get()
+            io?.submit {}?.get()
+        } catch (_: RejectedExecutionException) {
+            // Shut down meanwhile (the log ended): close() writes everything.
+            awaitEnd()
+        }
     }
 
     val bytesOnDisk: Long get() = file.length()
