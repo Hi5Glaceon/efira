@@ -586,25 +586,27 @@ internal class LogWriter @JvmOverloads constructor(
      * present one is put back into the place it still has: the log keeps every record it had.
      */
     private fun replaceOpenEnd(chunk: PackedChunk, open: ByteArray = ByteArray(0)) {
-        val written = LogFormat.chunkHeader(chunk) + chunk.packed + LogFormat.openHeader() + open
+        val made = LogFormat.chunkHeader(chunk) + chunk.packed + LogFormat.openHeader() + open
         val end = out.length()
         val before = ByteArray((end - openStart).toInt())
         out.seek(openStart)
         out.readFully(before)
+        // Where the present one is longer, zeros go over the rest of it (they are read as no record) and are cut off
+        // last: cut off first, the records would be in the file neither way for a moment.
+        val written = if (made.size < before.size) made.copyOf(before.size) else made
         try {
-            // Never longer than what replaces it: a rest behind it would be read as records.
-            if (openStart + written.size < end) out.setLength(openStart + written.size)
             out.seek(openStart)
             out.write(written)
+            if (made.size < written.size) out.setLength(openStart + made.size)
         } catch (failure: IOException) {
             runCatching {
                 out.seek(openStart)
                 out.write(before)
                 out.setLength(end)
-            }
+            }.onFailure(failure::addSuppressed)
             throw failure
         }
-        openStart += written.size - open.size - LogFormat.OPEN_HEADER
+        openStart += made.size - open.size - LogFormat.OPEN_HEADER
     }
 
     fun sync() {

@@ -431,6 +431,32 @@ class ModemLogTest {
         }
     }
 
+    /** The app may be killed between any two writes: the file then has every record, on the open end or packed. */
+    @Test
+    fun packingTheOpenEndNeverLeavesTheRecordsOut() {
+        val file = File(temp(), "steps.mlog")
+        val steps = ArrayList<ByteArray>()
+        val writer = LogWriter(file, meta) {
+            object : RandomAccessFile(it, "rw") {
+                override fun write(b: ByteArray) = super.write(b).also { steps += file.readBytes() }
+                override fun setLength(newLength: Long) = super.setLength(newLength).also { steps += file.readBytes() }
+            }
+        }
+        val builder = ChunkBuilder()
+        for (k in 1..200) writer.append(builder.add(AppRecord(1_000_000L + k, -1, "line $k")))
+        val long = file.length()
+        steps.clear()
+        writer.seal(builder.seal()!!.pack())
+        writer.append(builder.add(AppRecord(1_000_201, -1, "line 201")))
+        writer.close()
+        assertTrue(file.length() < long)
+        val copy = File(file.parentFile, "copy.mlog")
+        fun lines(bytes: ByteArray) = copy.apply { writeBytes(bytes) }.let { log -> LogFormat.open(log).chunks.flatMap { LogFormat.records(log, it) } }.map { (it as AppRecord).text }
+        val all = (1..200).map { "line $it" }
+        for (step in steps.dropLast(1)) assertEquals(all, lines(step))
+        assertEquals(all + "line 201", lines(file.readBytes()))
+    }
+
     @Test
     fun aFullDiskCostsNoRecordAlreadyWritten() {
         val file = File(temp(), "full.mlog")
