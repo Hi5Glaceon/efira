@@ -195,6 +195,29 @@ class RawDiagLogTest {
         assertArrayEquals(byteArrayOf(0x10, 0, second.size.toByte(), (second.size shr 8).toByte()) + second, packets[2])
     }
 
+    /** The last raw DIAG is still being packed when the wait for the end is cut short: it goes into the file all the same. */
+    @Test
+    fun theLastRawDiagIsWrittenHoweverLongItTakesToPack() {
+        val file = File(temp(), "slow.mlog")
+        val live = ModemSession.live(file, meta, ModemProcessor(decoder), SdmState())
+        val snapshot = snapshot(1_001_000, -90.0)
+        live.addReading(CellsRecord(snapshot), Reading.Cells(snapshot))
+        live.addDiag(DiagRecord(1_001_001, DiagRecord.SHANNON, entry(0x7F, 1, 5, byteArrayOf(0x7F, 1, 2, 0x7E))))
+        val slow = java.util.concurrent.CountDownLatch(1)
+        live.diagPacker!!.execute { slow.await() }
+        val closing = Thread { runCatching { live.close() } }.apply { start() }
+        closing.join(200)
+        assertTrue("closed before its last chunk was packed", closing.isAlive)
+        closing.interrupt()
+        closing.join()
+        slow.countDown()
+        // Whoever ends it a second time waits for the end too.
+        live.close()
+        val opened = LogFormat.open(file)
+        assertEquals(1, opened.chunks.size)
+        assertEquals(1, opened.diag.size)
+    }
+
     @Test
     fun aShannonLogsDiagIsItsFramesAsTheyCame() {
         val frameA = byteArrayOf(0x7F, 0x0F, 0, 0, 0x0C, 0, 0, 0, 0xA1.toByte(), 0x22, 0x10, 0, 0, 0, 0, 1, 0x7E)

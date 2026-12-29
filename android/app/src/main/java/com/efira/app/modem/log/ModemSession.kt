@@ -583,8 +583,8 @@ class ModemSession private constructor(
     /** Raw DIAG bytes waiting to be packed and written. */
     private val diagWaiting = java.util.concurrent.atomic.AtomicLong()
 
-    /** Packs raw DIAG off the writing thread, which keeps appending records meanwhile. */
-    private val diagPacker: ExecutorService? = writer?.let { Executors.newSingleThreadExecutor { task -> Thread(task, "modem-log-diag").apply { isDaemon = true } } }
+    /** Packs raw DIAG off the writing thread, which keeps appending records meanwhile (tests hold it up). */
+    internal val diagPacker: ExecutorService? = writer?.let { Executors.newSingleThreadExecutor { task -> Thread(task, "modem-log-diag").apply { isDaemon = true } } }
 
     /** Raw DIAG bytes dropped since the last note in the log, because packing couldn't keep up. */
     private var diagLeftOut = 0L
@@ -641,21 +641,28 @@ class ModemSession private constructor(
         }
     }
 
-    /** Ends the session: writes the last chunks and closes the file. Blocks until writing finishes. */
+    /**
+     * Ends the session: writes the last chunks and closes the file. Blocks until that is done, however long the phone
+     * takes to pack and write: from then on the log may be packed again, moved or deleted.
+     */
     fun close() {
         synchronized(lock) {
-            if (closed) return
-            process(tickTimes.rest())
-            sealDiag()
-            seal()
-            closed = true
+            if (!closed) {
+                process(tickTimes.rest())
+                sealDiag()
+                seal()
+                closed = true
+                // The packer's last task: its last raw-DIAG chunks are with the writing thread by then, which closes the
+                // file after its last write.
+                diagPacker?.execute {
+                    io?.execute { writer?.close() }
+                    io?.shutdown()
+                }
+                diagPacker?.shutdown()
+            }
         }
-        // The packer hands its last raw-DIAG chunks to the writing thread before that one shuts down.
-        diagPacker?.shutdown()
-        runCatching { diagPacker?.awaitTermination(30, TimeUnit.SECONDS) }
-        io?.shutdown()
-        runCatching { io?.awaitTermination(30, TimeUnit.SECONDS) }
-        writer?.close()
+        diagPacker?.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS)
+        io?.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS)
     }
 
     /**
