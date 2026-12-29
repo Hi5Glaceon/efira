@@ -31,10 +31,15 @@ object NodeSplit {
 
     /** [collected] with the cells [keys] of one mast on a mast of their own, at [lat], [lon]. */
     fun split(collected: Map<CellKey, CollectedCell>, keys: Set<CellKey>, lat: Double, lon: Double): Map<CellKey, CollectedCell> {
+        // The parts given here, by eNB number: two masts of one, split in one go, must not get the same either.
+        val given = HashMap<NodeKey, Int>()
         val moved = keys.mapNotNull(collected::get).groupBy { it.nodeKey }.flatMap { (node, cells) ->
             // All there is of a node goes as it is, with its name.
-            if (collected.values.none { it.nodeKey == node && it.key !in keys }) cells
-            else next(collected.values, cells[0].homeKey).let { part -> cells.map { it.inPart(part).called(null) } }
+            if (collected.values.none { it.nodeKey == node && it.key !in keys }) return@flatMap cells
+            val number = cells[0].homeKey.copy(part = 0)
+            val part = given[number]?.plus(1) ?: next(collected.values, number)
+            given[number] = part
+            cells.map { it.inPart(part).called(null) }
         }
         val joined = moved.map { it.nodeKey }.distinct().takeIf { it.size > 1 }?.first()?.text
         val after = collected + moved.associate { it.key to it.placedAt(lat, lon, 0, joined) }

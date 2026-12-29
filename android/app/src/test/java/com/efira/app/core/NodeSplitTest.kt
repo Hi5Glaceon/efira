@@ -50,6 +50,13 @@ class NodeSplitTest {
         val both = NodeSplit.split(one, setOf(one.of(8).key), 51.1, 8.0)
         assertEquals(4, both.values.map { it.nodeKey }.distinct().size)
         assertEquals(listOf("eNB 1000 #2/2 50.10", "eNB 1000 #3/8 51.10"), both.told().filter { "#" in it })
+        // Split in one go they stand together, as two parts.
+        val together = NodeSplit.split(all, setOf(all.of(2).key, all.of(8).key), 50.5, 8.0)
+        assertEquals(4, together.values.map { it.nodeKey }.distinct().size)
+        assertEquals(listOf(50.5, 50.5), listOf(together.of(2).lat, together.of(8).lat))
+        assertEquals(1, setOf(together.of(2).joined, together.of(8).joined, together.of(2).nodeKey.text).size)
+        assertEquals(50.0, NodeSplit.whole(together, setOf(together.of(2).nodeKey)).of(2).lat, 0.0)
+        assertEquals(50.5, NodeSplit.whole(together, setOf(together.of(2).nodeKey)).of(8).lat, 0.0)
         // Each goes back alone.
         val back = NodeSplit.whole(both, setOf(both.of(2).nodeKey))
         assertEquals(50.0, back.of(2).lat, 0.0)
