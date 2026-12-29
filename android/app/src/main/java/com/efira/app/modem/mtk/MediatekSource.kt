@@ -1457,22 +1457,24 @@ class MediatekSource internal constructor(
                 // or without NR), NR if it measures only NR. Android reported it 1–2 s late.
                 val rat = if (lte == null && !paused) Rat.NR else Rat.LTE
                 val cells = json.optJSONArray("nr")
-                val primary = cells?.optJSONObject(0)
+                val onNr = cells != null && cells.length() > 0
+                // None where the round has records of an SCell alone.
+                val primary = cells?.let { all -> (0 until all.length()).map(all::getJSONObject).firstOrNull { it.optBoolean("pcell") } }
                 // NR's TA as the modem last set it, else from its last access to this cell (an SCell's access gives
                 // another); LTE's from the last access while its cell is the serving one.
                 (said?.advance(primary?.optInt("scs", 15))
                     ?: nrAdvance[number]?.takeIf { (pci, _) -> pci == null || pci == primary?.optInt("pci") }?.second?.let { (it + (said?.macTaDelta() ?: 0)).coerceIn(0, 4095) })
                     ?.takeIf { primary != null }?.let { json.put("nr_ta", it) }
-                if (primary != null) said?.rrc?.let { json.put("nr_rrc", it) }
+                if (onNr) said?.rrc?.let { json.put("nr_rrc", it) }
                 if (rat == Rat.LTE) said?.lteRrc?.let { json.put("lte_rrc", it) }
                 for (k in 0 until (cells?.length() ?: 0)) cells!!.getJSONObject(k).let { c -> said?.headroom(c.optInt("cc"), now)?.let { c.put("ul_phr", it) } }
                 // NR-DC's PSCell as the modem names it.
                 if (rat == Rat.NR && cells != null) said?.nrdcCell?.let { MtkNr.markNrdc(cells, it) }
                 val debug = (if (cells != null) MtkDebug.nr(mine, cells) else null) ?: JSONObject()
-                if (primary != null) said?.drx(now)?.let { debug.put("drx", it) }
+                if (onNr) said?.drx(now)?.let { debug.put("drx", it) }
                 ims[number]?.json(now)?.let { debug.put("ims", it) }
                 // Always present on NR, so the debug values don't appear and disappear.
-                if (primary != null || debug.length() > 0) json.put("dbg", debug)
+                if (onNr || debug.length() > 0) json.put("dbg", debug)
                 calls[number]?.put(json, now)
                 val csiRsrp = primary?.takeIf { it.has("csi_rsrp") }?.optDouble("csi_rsrp")
                 var lteTa: Int? = null
@@ -1584,7 +1586,7 @@ class MediatekSource internal constructor(
                     )
                 }
                 else -> {
-                    val c = diag.nr.firstOrNull { it.pcell == true } ?: diag.nr.firstOrNull() ?: return this
+                    val c = diag.nr.firstOrNull { it.pcell == true } ?: return this
                     val same = before?.takeIf { it.rat == Rat.NR && it.pci == c.pci && (it.arfcn == null || it.arfcn.toLong() == c.arfcn || it.arfcn.toLong() == c.dlArfcn) }
                     val told = nrCell?.takeIf { it.arfcn == c.arfcn && (it.pci == null || it.pci == c.pci) }
                     (same ?: RadioCell(rat = Rat.NR, role = CellRole.PRIMARY, pci = c.pci, arfcn = c.arfcn.toInt())).copy(

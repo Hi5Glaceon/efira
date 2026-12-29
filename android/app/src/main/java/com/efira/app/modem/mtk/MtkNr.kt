@@ -971,7 +971,11 @@ object MtkNr {
             }
             UL -> ul(r.body)?.let { ul[it.carrier] = it; period(r, it.carrier, periods, seconds) }
             NR_PUSCH_STATS -> puschStats(r.body)?.let { puschStats[it.carrier] = it }
-            SERVING -> serving(r.body)?.takeIf { s -> s.carrier == null || (s.carrier to (s.pci to s.arfcn)) !in stopped }?.let { serving[it.pci to it.arfcn] = it }
+            SERVING -> serving(r.body)?.takeIf { s -> s.carrier == null || (s.carrier to (s.pci to s.arfcn)) !in stopped }?.let {
+                // In the order of their last measurement.
+                serving.remove(it.pci to it.arfcn)
+                serving[it.pci to it.arfcn] = it
+            }
         }
         // An index now measured on another cell stays (SCell replaced); recent DCIs and rates alone don't keep one.
         val gone = stopped.map { it.first }.toSet() - serving.values.mapNotNull { it.carrier }.toSet()
@@ -981,17 +985,19 @@ object MtkNr {
         val nr = JSONArray()
         for (index in indexes) {
             val cell = cells[index]
-            // The cell, in order: as the DCIs name it (DCI Info, else DCI Stats); the measurement for this carrier
-            // index; the only cell measured. Its channel only from a record of the same cell.
+            // The cell, in order: as the DCIs name it (DCI Info, else DCI Stats); the last measurement for this carrier
+            // index (the cell before a change is still in the last seconds); the only cell measured. Its channel only from
+            // a record of the same cell: another carrier's cell may have its PCI.
             val ps = puschStats[index]
             val pciNamed = named[index] ?: cell?.pci ?: ps?.pci
             val arfcnNamed = cell?.takeIf { it.pci == null || it.pci == pciNamed }?.arfcn ?: ps?.takeIf { it.pci == null || it.pci == pciNamed }?.arfcn
-            val measured = pciNamed?.let { p -> serving[p to (arfcnNamed ?: -1L)] ?: serving.values.firstOrNull { it.pci == p && it.carrier == index } ?: serving.values.firstOrNull { it.pci == p } }
-                ?: serving.values.firstOrNull { it.carrier == index }?.takeIf { pciNamed == null }
+            val measured = pciNamed?.let { p -> serving[p to (arfcnNamed ?: -1L)] ?: serving.values.lastOrNull { it.pci == p && it.carrier == index } ?: serving.values.lastOrNull { it.pci == p && (it.carrier == null || arfcnNamed == null) } }
+                ?: serving.values.lastOrNull { it.carrier == index }?.takeIf { pciNamed == null }
                 ?: serving.values.singleOrNull()?.takeIf { index == 0 && pciNamed == null }
-            val set = settings.values.lastOrNull { c -> if (pciNamed != null) c.pci == pciNamed && (measured == null || c.arfcn == measured.arfcn) else measured?.let { c.pci == it.pci && c.arfcn == it.arfcn } ?: false }
             val pci = pciNamed ?: measured?.pci ?: continue
-            val arfcn = measured?.arfcn ?: arfcnNamed ?: set?.arfcn ?: continue
+            val channel = measured?.arfcn ?: arfcnNamed
+            val set = settings.values.lastOrNull { it.pci == pci && (channel == null || it.arfcn == channel) }
+            val arfcn = channel ?: set?.arfcn ?: continue
             val o = JSONObject().put("cc", index).put("pcell", index == 0).put("pci", pci).put("arfcn", arfcn)
             (measured?.band ?: set?.band ?: ps?.band)?.let { o.put("band", it) }
             (set?.scsKhz ?: measured?.scsKhz)?.let { o.put("scs", it) }

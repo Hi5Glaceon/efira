@@ -320,6 +320,43 @@ class MtkIcdTest {
         assertEquals(CellRole.SECONDARY, nr.role)
     }
 
+    /** An NR serving cell measurement of a carrier. */
+    private fun measuredNr(age: Long, carrier: Int, pci: Int, arfcn: Int, band: Int, rsrp: Int) = record(MtkNrLayouts.SERVING, 6, age, mapOf("PCI" to pci.toLong(), "Carrier type" to carrier.toLong(), "SSB_SCS" to 0, "NARFCN" to arfcn.toLong(), "Band" to band.toLong()),
+        listOf(mapOf("SSB Index" to 0, "Serving Beam Flag" to 1, "RSRP" to twos(rsrp, 16), "RSRQ" to twos(-13, 8), "SINR" to twos(7, 8))))
+
+    private fun nrOf(records: List<MtkNr.Record>) = DiagStats.parse(JSONObject(MtkNr.statistics(records)!!.toString())).nr
+
+    /** Idle, no DCI names the cell: the one measured last is the serving one, not the one it came from. */
+    @Test
+    fun theNrCellMeasuredLastIsTheOneItIsOn() {
+        val before = measuredNr(1_800, 0, 100, 372750, 3, -110)
+        val after = measuredNr(100, 0, 200, 372750, 3, -85)
+        assertEquals(listOf(200 to -85.0), nrOf(listOf(before, after)).map { it.pci to it.rsrp })
+        // And back again.
+        assertEquals(listOf(100 to -108.0), nrOf(listOf(before, after, measuredNr(20, 0, 100, 372750, 3, -108))).map { it.pci to it.rsrp })
+    }
+
+    /** Two carriers with one PCI: what is known of the PCell's channel is not the SCell's. */
+    @Test
+    fun anNrScellKeepsItsChannelBesideAPcellOfTheSamePci() {
+        fun dci(carrier: Int, arfcn: Int) = record(MtkNrLayouts.DCI, 10, 200, mapOf("Cell Index" to carrier.toLong(), "Physical Cell ID" to 248, "NARFCN" to arfcn.toLong(), "Num of DCI 1_1" to 100))
+        val config = record(MtkIcdLayouts.NR_CONFIG, 32, 60_000, mapOf("Physical Cell ID" to 248, "DL NARFCN" to 372750, "DL Frequency Band" to 3, "DL Carrier Bandwidth" to 3, "DL BWP SCS" to 0))
+        val (pcell, scell) = nrOf(listOf(measuredNr(100, 0, 248, 372750, 3, -90), dci(0, 372750), dci(1, 641760), config))
+        assertEquals("372750 -90.0 20", "${pcell.arfcn} ${pcell.rsrp} ${pcell.bandwidthMhz}")
+        assertEquals("641760 null null", "${scell.arfcn} ${scell.rsrp} ${scell.bandwidthMhz}")
+    }
+
+    /** A round may bring records of an SCell alone: the SIM stays on its cell. */
+    @Test
+    fun anNrScellAloneIsNotThePrimaryCell() {
+        val on = RadioCell(rat = Rat.NR, role = CellRole.PRIMARY, mcc = "001", mnc = "01", cellId = 4711, pci = 1, arfcn = 372750, rsrp = -100.0)
+        val sim = SimRadio(1, 0, "SIM", NetworkMode.entries.first(), listOf(on))
+        val read = MediatekSource.withRecords(cells(sim), listOf(measuredNr(100, 1, 99, 154570, 28, -95))).snapshot.sims[0]
+        assertEquals("372750 1 4711 -100.0", read.primary!!.let { "${it.arfcn} ${it.pci} ${it.cellId} ${it.rsrp}" })
+        assertEquals(listOf(99), read.cells.filter { it.role == CellRole.SECONDARY }.map { it.pci })
+        assertEquals(listOf(false), read.diag!!.nr.map { it.pcell })
+    }
+
     /** Aggregated LTE carriers appear among the SIM's cells (Android lists only the PCell), as on a Helio. */
     @Test
     fun aggregatedLteCarriersAmongTheCells() {
