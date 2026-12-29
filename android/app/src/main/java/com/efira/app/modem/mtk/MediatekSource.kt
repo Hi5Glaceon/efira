@@ -1330,7 +1330,7 @@ class MediatekSource internal constructor(
 
     companion object {
         /** modemd/efira-mtkd.c's VERSION. */
-        const val HELPER_VERSION = "91"
+        const val HELPER_VERSION = "92"
 
         /** Parts of 8 MB a long copy of the log is read in at one reading: 200 MB, the logger's longest file. */
         private const val MOST_PARTS = 25
