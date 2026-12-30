@@ -3,6 +3,7 @@ package com.efira.app.modem
 import com.efira.app.modem.log.Timed
 import com.efira.app.modem.qc.lteBandForEarfcn
 import com.efira.app.modem.qc.nrBandForArfcn
+import com.efira.app.modem.qc.nrBandsForArfcn
 import kotlin.math.abs
 
 /** A cell as a handover names it: by channel (where known) and PCI. [band]: the channel's, "B20" or "n28". */
@@ -11,7 +12,8 @@ data class HandoverCell(val rat: Rat, val channel: Int?, val pci: Int?, val band
     fun isSame(other: HandoverCell): Boolean {
         if (rat != other.rat || pci == null || pci != other.pci) return false
         if (channel == null || other.channel == null || channel == other.channel) return true
-        return rat == Rat.NR && abs(channel - other.channel) * rasterKhz(channel) <= NR_HALF_CARRIER_KHZ
+        return rat == Rat.NR && abs(channel - other.channel) * rasterKhz(channel) <= NR_HALF_CARRIER_KHZ &&
+            nrBandsForArfcn(channel.toLong()).any { it in nrBandsForArfcn(other.channel.toLong()) }
     }
 
     private companion object {
@@ -47,6 +49,9 @@ class Handover(
     /** [UNKNOWN]: the log ends before it, or has something else in its place. */
     enum class End { DONE, FAILED, UNKNOWN }
 
+    /** Whether [event] told how it ended; one that failed after the phone confirmed it has two. */
+    internal fun endedWith(event: ModemEvent) = (event.title == kind.done || event.title == kind.failed) && endAt != null && event.at <= endAt
+
     /** To the cell the phone is on already (new keys, another configuration): no change of cell. */
     val within: Boolean get() = from != null && to != null && from.isSame(to)
 }
@@ -77,21 +82,23 @@ class Handovers(
         /** The events they are made of. */
         val TITLES: Set<String> = Handover.Kind.entries.flatMapTo(HashSet()) { listOf(it.ordered, it.done, it.failed) }
 
-        /** The longest T304: the modem's end of a handover comes within it. */
-        private const val END_MOST_MS = 10_000L
-
         /** A measurement report this long before a command led to it. */
         private const val REPORT_MOST_MS = 2_000L
 
         /** Readings come once a second: for this long after a handover they may still have the cell before it. */
         private const val READING_LAG_MS = 2_000L
 
-        /** The SIM is on a cell of its own choice after these, or on none. */
-        private val APART = setOf(
-            "ERRC_Connection_Attempt", "ERRC_Connection_Setup_OK", "ERRC_Connection_Complete", "NRRC_Connection_Attempt", "NRRC_Connection_Setup_OK",
-            "NRRC_Connection_Complete", "LTE_Radio_Link_Failure", "NR_Radio_Link_Failure", "LTE_Cell_Selection", "NR_Cell_Selection",
-            "LTE_Cell_Reselection", "NR_Cell_Reselection", "No_Service_Mode",
+        /** One connection's end, another's beginning. */
+        private val CONNECTION = setOf(
+            "ERRC_Connection_Attempt", "ERRC_Connection_Setup_OK", "ERRC_Connection_Complete",
+            "NRRC_Connection_Attempt", "NRRC_Connection_Setup_OK", "NRRC_Connection_Complete",
         )
+
+        /** The SIM is on a cell of its own choice after these, or on none. */
+        private val APART = CONNECTION + setOf("LTE_Cell_Selection", "NR_Cell_Selection", "LTE_Cell_Reselection", "NR_Cell_Reselection", "No_Service_Mode")
+
+        /** … and after these where it was on that technology: an LTE connection's NR leg is lost alone. */
+        private val LOST = mapOf("LTE_Radio_Link_Failure" to Rat.LTE, "NR_Radio_Link_Failure" to Rat.NR)
         private val ORDERED = Handover.Kind.entries.associateBy { it.ordered }
         private val DONE = Handover.Kind.entries.associateBy { it.done }
         private val FAILED = Handover.Kind.entries.associateBy { it.failed }
@@ -106,7 +113,8 @@ class Handovers(
             val all = ArrayList<Handover>()
             var untoldDone = 0
             var untoldFailed = 0
-            var report: ModemEvent? = null
+            /** The last measurement report on each technology, in this connection. */
+            val reports = HashMap<Rat, ModemEvent>()
             /** The last handover, while nothing but handovers has come after it. */
             var before: Handover? = null
             val country = served.firstNotNullOfOrNull { it.value.mcc?.toIntOrNull() }
@@ -114,9 +122,17 @@ class Handovers(
                 val kind = ORDERED[event.title]
                 if (kind == null) {
                     when {
-                        "RRC_Meas_Event_" in event.title -> report = event
-                        event.title in APART -> before = null
-                        event.title in DONE || event.title in FAILED -> if (all.lastOrNull()?.let { event.at <= (it.endAt ?: Long.MIN_VALUE) } != true) {
+                        "RRC_Meas_Event_" in event.title -> reports[if (event.title.startsWith("NR")) Rat.NR else Rat.LTE] = event
+                        event.title in APART -> {
+                            before = null
+                            reports.clear()
+                        }
+                        event.title in LOST -> {
+                            val rat = LOST.getValue(event.title)
+                            if (before?.kind?.to == rat) before = null
+                            reports.remove(rat)
+                        }
+                        event.title in DONE || event.title in FAILED -> if (all.lastOrNull()?.endedWith(event) != true) {
                             if (event.title in DONE) untoldDone++ else untoldFailed++
                         }
                     }
@@ -127,12 +143,15 @@ class Handovers(
                 // Without a channel it is on the one the phone is on.
                 val to = event.detail?.let { cell(kind.to, it) }?.let { if (it.channel == null && from?.rat == it.rat) it.copy(channel = from.channel) else it }?.banded(country)
                 val (end, endAt) = endOf(kind, events, i)
+                val report = reports[kind.from]?.takeIf { event.at - it.at in 0..REPORT_MOST_MS }
+                // There and back: both were done, and this one began where the last one led.
+                val back = end == Handover.End.DONE && isSame(last?.from, to) && isSame(last?.to, from)
                 val handover = Handover(
-                    event.at, kind, from, to, report?.takeIf { event.at - it.at in 0..REPORT_MOST_MS }?.let { reported(it, to?.pci) }, end, endAt,
-                    awayMs = last?.takeIf { it.from != null && to != null && !it.within && it.from.isSame(to) }?.let { event.at - it.endAt!! },
+                    event.at, kind, from, to, report?.let { reported(it, to?.pci) }, end, endAt,
+                    awayMs = if (back) last?.endAt?.let { event.at - it } else null,
                 )
                 all += handover
-                report = null
+                reports.clear()
                 // One within the cell changes nothing about where the phone came from.
                 if (!handover.within || handover.end != Handover.End.DONE) before = handover
             }
@@ -142,24 +161,33 @@ class Handovers(
         /** What became of the handover ordered by event [index]: the phone confirms it before it is in the new cell, so a failure may follow. */
         private fun endOf(kind: Handover.Kind, events: List<ModemEvent>, index: Int): Pair<Handover.End, Long?> {
             var done: Long? = null
+            var picked = false
             for (i in index + 1 until events.size) {
                 val event = events[i]
-                if (event.at - events[index].at > END_MOST_MS || event.title in ORDERED) break
+                // As EventTracker counts it.
+                if (event.at - (done ?: events[index].at) > T304_MOST_MS || event.title in ORDERED || event.title in CONNECTION) break
+                // The phone picks a cell before it tells of the failure; it does not confirm the handover after that.
+                if (event.title in APART) picked = true
                 if (event.title == kind.failed) return Handover.End.FAILED to event.at
-                if (event.title == kind.done && done == null) done = event.at
-                // The Pixel's modem tells of the lost link before the failed handover.
-                if (event.title in APART && !event.title.endsWith("_Radio_Link_Failure")) break
+                if (event.title == kind.done && done == null && !picked) done = event.at
             }
             return if (done != null) Handover.End.DONE to done else Handover.End.UNKNOWN to null
         }
 
         /** The cell the phone was on at [at]: the last handover's target until the readings have one that came after. */
         private fun cellAt(at: Long, rat: Rat, last: Handover?, served: List<Timed<RadioCell>>): HandoverCell? {
+            fun RadioCell.named() = HandoverCell(this.rat, arfcn, pci)
             val read = served.lastOrNull { it.at < at }
             val ended = last?.endAt
-            if (ended != null && last.to?.rat == rat && (read == null || read.at <= ended && at - ended <= READING_LAG_MS)) return last.to
-            return read?.value?.takeIf { it.rat == rat }?.let { HandoverCell(it.rat, it.arfcn, it.pci) }
+            if (ended != null && last.to?.rat == rat) {
+                // The cell before may be told once more, with its identity; after another one it is a cell the phone came back to.
+                val lag = at - ended <= READING_LAG_MS && served.none { it.at > ended && it.at < at && !isSame(it.value.named(), last.from) }
+                if (read == null || lag) return last.to
+            }
+            return read?.value?.takeIf { it.rat == rat }?.named()
         }
+
+        private fun isSame(one: HandoverCell?, other: HandoverCell?) = one != null && other != null && one.isSame(other)
 
         private fun HandoverCell.banded(country: Int?) = copy(
             band = channel?.let { if (rat == Rat.NR) nrBandForArfcn(it.toLong(), mcc = country)?.let { band -> "n$band" } else lteBandForEarfcn(it)?.let { band -> "B$band" } },

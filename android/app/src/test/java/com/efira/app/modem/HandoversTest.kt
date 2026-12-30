@@ -42,6 +42,10 @@ class HandoversTest {
         assertEquals(0, seen.untoldDone + seen.untoldFailed)
         // The phone let go, or picked a cell itself: no end of the handover's.
         assertEquals(UNKNOWN, of(lte(1_000, 2), event(1_500, "ERRC_Connection_Complete"), done(1_600)).all.single().end)
+        // Reestablishing begins with picking a cell: the failure is told after it, up to a T304 after the confirmation.
+        assertEquals(FAILED, of(lte(1_000, 2), done(1_050), event(1_400, "LTE_Cell_Selection"), failed(1_500)).all.single().end)
+        assertEquals(FAILED, of(lte(1_000, 2), done(1_050), failed(11_020)).all.single().end)
+        assertEquals(UNKNOWN, of(lte(1_000, 2), event(1_100, "LTE_Cell_Selection"), done(1_200)).all.single().end)
         // A link lost for another reason after one that was done.
         assertEquals(DONE, of(lte(1_000, 2), done(1_050), lost(3_000)).all.single().end)
         assertNull(of(lte(1_000, 2)).success)
@@ -54,6 +58,7 @@ class HandoversTest {
         val seen = of(done(1_000), failed(2_000), lte(3_000, 2), done(3_050), done(30_000))
         assertEquals(listOf(2, 1), listOf(seen.untoldDone, seen.untoldFailed))
         assertEquals(1.0, seen.success!!, 0.0)
+        assertEquals(1, of(lte(1_000, 2), event(1_000, "NR_Handover_Success"), done(1_000)).untoldDone)
     }
 
     @Test
@@ -77,6 +82,23 @@ class HandoversTest {
         assertNull(of(lte(1_000, 2), done(1_100), lte(2_000, 3), done(2_050), lte(3_000, 1), done(3_050)).all.last().awayMs)
         assertNull(of(lte(1_000, 2), failed(1_100), lte(2_000, 1), done(2_050)).all.last().awayMs)
         assertNull(of(lte(1_000, 2), done(1_100), event(1_500, "ERRC_Connection_Complete"), lte(2_000, 1), done(2_050)).all.last().awayMs)
+        assertNull(of(lte(1_000, 2), done(1_100), lost(1_500), lte(2_000, 1), done(2_050)).all.last().awayMs)
+        // It did not get back, or not from there: the handover to the third cell is missing in the log.
+        assertNull(of(lte(1_000, 2), done(1_100), lte(2_000, 1), failed(2_400)).all.last().awayMs)
+        assertNull(of(lte(1_000, 2), done(1_100), lte(2_000, 1)).all.last().awayMs)
+        assertNull(of(lte(1_000, 2), done(1_100), lte(9_000, 1), done(9_050), served = listOf(on(0, 1), on(2_000, 2), on(5_000, 3))).all.last().awayMs)
+        // The NR leg alone was lost: the phone stayed on its LTE cell.
+        assertEquals(4_200L, of(lte(1_000, 2), done(1_100), event(3_000, "NR_Radio_Link_Failure", "t310-Expiry"), lte(5_300, 1), done(5_350), served = read).all.last().awayMs)
+    }
+
+    /** The last report before the command, of the same technology and connection. */
+    @Test
+    fun whatThePhoneReported() {
+        fun report(at: Long, title: String) = event(at, title, "PCell −101 dBm, PCI 2 −96 dBm")
+        fun reported(vararg before: ModemEvent) = of(*before, lte(2_000, 2), done(2_050)).all.single().report?.at
+        assertEquals(1_800L, reported(report(1_500, "ERRC_Meas_Event_A3"), report(1_800, "ERRC_Meas_Event_A5")))
+        assertEquals(1_500L, reported(report(1_500, "ERRC_Meas_Event_A3"), report(1_800, "NRRC_Meas_Event_A3"), event(1_900, "NR_Radio_Link_Failure")))
+        assertNull(reported(report(1_500, "ERRC_Meas_Event_A3"), event(1_700, "ERRC_Connection_Complete")))
     }
 
     /** Readings come once a second: right after a handover they still have the cell before it. */
@@ -84,19 +106,29 @@ class HandoversTest {
     fun whereItCameFrom() {
         val quick = of(lte(1_000, 2), done(1_050), lte(1_900, 3), done(1_950))
         assertEquals(listOf("1 → 2 DONE", "2 → 3 DONE"), quick.all.map { it.line() })
+        val late = of(lte(1_000, 2), done(1_050), lte(1_600, 1), done(1_700), served = listOf(on(0, 1), on(1_150, 1)))
+        assertEquals(listOf("1 → 2 DONE", "2 → 1 DONE"), late.all.map { it.line() })
+        assertEquals(550L, late.all.last().awayMs)
+        // One the readings had since: a third cell, or the first again after the second.
+        val third = of(lte(1_000, 2), done(1_050), lte(1_900, 3), done(1_950), served = listOf(on(0, 1), on(1_500, 7)))
+        assertEquals("7 → 3 DONE", third.all.last().line())
+        val again = of(lte(1_000, 2), done(1_050), lte(1_900, 3), done(1_950), served = listOf(on(0, 1), on(1_200, 2), on(1_500, 1)))
+        assertEquals("1 → 3 DONE", again.all.last().line())
         // Later on it is what they say: a handover may be missing in the log.
         val missed = of(lte(1_000, 2), done(1_050), lte(9_000, 3), done(9_050), served = listOf(on(0, 1), on(2_000, 2), on(5_000, 7)))
         assertEquals("7 → 3 DONE", missed.all.last().line())
         assertNull(of(lte(1_000, 2), served = emptyList()).all.single().from)
     }
 
-    /** NR names a cell by its SSB's channel or by its middle's; more than half a carrier off, it is another. */
+    /** NR names a cell by its SSB's channel or by its middle's; more than half a carrier off or in another band, it is another. */
     @Test
     fun anNrCellByEitherChannel() {
         fun nr(channel: Int) = HandoverCell(Rat.NR, channel, 300)
         assertTrue(nr(643296).isSame(nr(641760)))
         assertEquals(false, nr(643296).isSame(nr(628800)))
         assertEquals(false, nr(431070).isSame(nr(154570)))
+        // n28 and n20.
+        assertEquals(false, nr(154570).isSame(nr(161290)))
         assertEquals(false, HandoverCell(Rat.LTE, 1300, 77).isSame(HandoverCell(Rat.LTE, 1301, 77)))
         assertEquals(false, HandoverCell(Rat.LTE, 1300, null).isSame(HandoverCell(Rat.LTE, 1300, null)))
     }
@@ -113,7 +145,7 @@ class HandoversTest {
         val events = listOf(
             lte(1_000, "DL-DCCH", "22100540400a40a162024b4e100001006180"), lte(1_900, "UL-DCCH", "0810285001352d"),
             lte(2_000, "DL-DCCH", "2208209a0514a246800005000000"), lte(2_040, "UL-DCCH", "1200"),
-            nr(20_000, "DL-DCCH", "020c00a02042600258927438009a4ce7800001881e026950"), nr(20_050, "UL-DCCH", "0a00"), nr(20_700, "UL-CCCH", "424689655e6a"),
+            nr(20_000, "DL-DCCH", "020c00a02042600258927438009a4ce7800001881e026950"), nr(20_050, "UL-DCCH", "0a00"), nr(20_700, "UL-CCCH", "4246895d5e6a"),
         ).flatMap(tracker::on)
         val (first, second) = Handovers.of(events, listOf(on(500, 51, 1500), on(10_000, 299, 643296, Rat.NR))).all
         assertEquals("51 → 77 DONE", first.line())
